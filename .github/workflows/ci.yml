@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    name: Lint with luacheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lua
+        uses: leafo/gh-actions-lua@v10
+        with:
+          luaVersion: "5.4"
+      - name: Install LuaRocks
+        uses: leafo/gh-actions-luarocks@v4
+      - name: Install luacheck
+        run: luarocks install luacheck
+      - name: Install just
+        uses: taiki-e/install-action@just
+      - name: Run luacheck
+        run: just lint
+
+  types:
+    name: Type-check with EmmyLua
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install emmylua_check
+        run: |
+          version=0.25.1
+          mkdir -p "$RUNNER_TEMP/emmylua-check"
+          curl -fsSL -o "$RUNNER_TEMP/emmylua_check.tar.gz" \
+            "https://github.com/EmmyLuaLs/emmylua-analyzer-rust/releases/download/$version/emmylua_check-linux-x64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/emmylua_check.tar.gz" -C "$RUNNER_TEMP/emmylua-check"
+          echo "$RUNNER_TEMP/emmylua-check" >> "$GITHUB_PATH"
+      - name: Install just
+        uses: taiki-e/install-action@just
+      - name: Run emmylua_check
+        run: just types
+
+  format:
+    name: Check formatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check StyLua formatting
+        uses: JohnnyMorganz/stylua-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          version: latest
+          args: --check lua/ plugin/ tests/
+
+  test:
+    name: Run tests (${{ matrix.os }}, Neovim ${{ matrix.neovim }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            neovim: "v0.10.0"
+          - os: ubuntu-latest
+            neovim: "stable"
+          # Windows is covered on stable only: the versioned Windows assets
+          # predate the current naming, and stable is what ships.
+          - os: windows-latest
+            neovim: "stable"
+    steps:
+      - uses: actions/checkout@v4
+      # action-setup-vim extracts the Windows zip with a bare `unzip`, which
+      # is not on the windows-2025 image's PATH. Git for Windows ships one.
+      - name: Put Git's unzip on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "C:\Program Files\Git\usr\bin" >> $env:GITHUB_PATH
+      - name: Install Neovim (${{ matrix.neovim }})
+        uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: ${{ matrix.neovim }}
+      - name: Install just
+        if: runner.os != 'Windows'
+        uses: taiki-e/install-action@just
+      - name: Run tests
+        if: runner.os != 'Windows'
+        run: just test
+      # The just test recipe needs bash and mktemp; replicate it in pwsh here.
+      - name: Run tests (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP ("debrief-test-" + [guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $env:XDG_DATA_HOME = Join-Path $tmp "data"
+          try {
+            & nvim --headless -u NONE --noplugin -l tests/test_debrief.lua
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+          }
