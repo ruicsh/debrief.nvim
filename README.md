@@ -46,7 +46,7 @@ opts = {
     border = "rounded",     -- any border nvim_open_win accepts (string or table)
   },
   agent = { -- direct agent CLI for :Debrief request, spawned headless in a fresh session
-    tool = nil,  -- "opencode"|"claude"|"codex"|"copilot"|"gemini"; nil = first installed
+    tool = nil,  -- "opencode"|"claude"|"codex"|"copilot"|"gemini"|"pi"; nil = first installed
     model = nil, -- passed as the CLI's --model flag; nil = CLI's configured default
     timeout = nil, -- seconds a direct agent may run before it is timed out and killed; nil = 180
   },
@@ -56,6 +56,19 @@ opts = {
   },
 }
 ```
+
+### Supported agents
+
+`:Debrief request` spawns one of these CLIs headless in a fresh session. With `agent.tool` unset, the first installed wins, in table order; pin one by setting `agent.tool`. The scope column is the permission grant the adapter runs with, as also named in the pending HUD and `:checkhealth`.
+
+| Agent       | `agent.tool` | Permission scope                                     |
+| ----------- | ------------ | ---------------------------------------------------- |
+| OpenCode    | `"opencode"` | `--auto`                                             |
+| Claude Code | `"claude"`   | `tools: git, Read, Write, Edit`                      |
+| Codex       | `"codex"`    | `sandbox workspace-write`                            |
+| Copilot     | `"copilot"`  | `--allow-all-tools`                                  |
+| Gemini CLI  | `"gemini"`   | `--approval-mode=yolo`                               |
+| Pi          | `"pi"`       | `tools: read, bash, edit, write (no sandbox)`        |
 
 ## Commands
 
@@ -137,7 +150,7 @@ vim.api.nvim_set_hl(0, "DebriefTitle", { link = "String" })
 
 - Neovim >= 0.12
 - git (optional; without it, the default store keys off the current directory and relative explicit paths resolve against it)
-- For `:Debrief request`: `opencode`, `claude`, `codex`, `copilot`, or `gemini` on PATH, or a custom `request.sink`. Otherwise the prompt is copied to the clipboard.
+- For `:Debrief request`: `opencode`, `claude`, `codex`, `copilot`, `gemini`, or `pi` on PATH, or a custom `request.sink`. Otherwise the prompt is copied to the clipboard.
 
 ## Lua API
 
