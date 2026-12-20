@@ -76,8 +76,8 @@ local function apply_hud_cursor()
     return
   end
   local original = vim.o.guicursor
-  -- Strip `n` from the original entries first: appending a second `n:`
-  -- entry is dropped by older Neovim, which keeps the first entry per mode.
+  -- Strip `n` from the original entries first, so the HUD entry below is
+  -- the only normal-mode entry in the applied value.
   local entries = {}
   for entry in original:gmatch("[^,]+") do
     local modes, style = entry:match("^([^:]*):(.*)$")
@@ -158,7 +158,10 @@ function M.setup(o)
   vim.api.nvim_create_autocmd("WinEnter", {
     group = group,
     callback = function(ev)
-      if ev.win == win then
+      -- `ev.win` is absent before Neovim 0.13; at WinEnter the current
+      -- window is the one entered.
+      local entered = ev.win or vim.api.nvim_get_current_win()
+      if entered == win then
         apply_hud_cursor()
         apply_title(true)
       end
@@ -167,7 +170,9 @@ function M.setup(o)
   vim.api.nvim_create_autocmd("WinLeave", {
     group = group,
     callback = function(ev)
-      if ev.win == win then
+      -- At WinLeave the current window is still the one being left.
+      local left = ev.win or vim.api.nvim_get_current_win()
+      if left == win then
         restore_hud_cursor()
         apply_title(false)
       end
