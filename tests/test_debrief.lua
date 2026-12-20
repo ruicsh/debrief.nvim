@@ -1,0 +1,919 @@
+-- Run with `just test` (nvim --headless -u NONE --noplugin -l tests/test_debrief.lua).
+vim.opt.rtp:append(vim.fn.getcwd())
+
+local tour_mod = require("debrief.tour")
+local hud = require("debrief.hud")
+local prompt_mod = require("debrief.prompt")
+
+local checks = 0
+local function eq(actual, expected, msg)
+  checks = checks + 1
+  if actual ~= expected then
+    error(string.format("%s: expected %s, got %s", msg, vim.inspect(expected), vim.inspect(actual)), 2)
+  end
+end
+
+local function contains(haystack, needle, msg)
+  checks = checks + 1
+  if type(haystack) ~= "string" or not haystack:find(needle, 1, true) then
+    error(string.format("%s: %q not found in %s", msg, needle, vim.inspect(haystack)), 2)
+  end
+end
+
+local function main()
+  -- parse: the documented schema, with line numbers as numbers.
+  local root = "/repo"
+  local parsed, err = tour_mod.parse({
+    title = "Auth refactor",
+    summary = "Session handling moved",
+    steps = {
+      { file = "src/api.ts", line = 10, end_line = 20, why = "Entry point validates the session." },
+      { file = "src/auth.ts", line = 3, why = "Core session logic lives here." },
+    },
+  }, root, root .. "/.debrief.json")
+  eq(err, nil, "parse object err")
+  parsed = assert(parsed)
+  eq(parsed.title, "Auth refactor", "parse title")
+  eq(#parsed.steps, 2, "parse step count")
+  local first_step = assert(parsed.steps[1])
+  eq(first_step.abs_path, "/repo/src/api.ts", "parse resolves against tour dir")
+  eq(first_step.end_line, 20, "parse end_line")
+
+  -- parse: a bare array and the spellings agents reach for from memory.
+  local bare = tour_mod.parse({
+    { path = "a.lua", lnum = "7", text = "First alias step." },
+    { file = "b.lua", line = 9, end_line = 4, explanation = "End before start clamps." },
+  }, root, root .. "/.debrief.json")
+  bare = assert(bare)
+  eq(bare.title, "Debrief", "parse default title")
+  local bare_first = assert(bare.steps[1])
+  local bare_second = assert(bare.steps[2])
+  eq(bare_first.line, 7, "parse numeric string line")
+  eq(bare_second.line, 9, "parse line kept")
+  eq(bare_second.end_line, 9, "parse end_line clamped to line")
+
+  -- parse: stored meta (timestamp/repo/branch/head, HEAD alias) is kept;
+  -- junk meta drops to nil instead of failing a load whose steps are fine.
+  local meta_tour = assert(tour_mod.parse({
+    timestamp = 1730000000,
+    repo = "/repo",
+    branch = "feat/test",
+    HEAD = "abc1234",
+    steps = { { file = "a.lua", line = 1, why = "Meta step." } },
+  }, root, "/store/tour.json"))
+  eq(meta_tour.timestamp, 1730000000, "parse keeps timestamp")
+  eq(meta_tour.repo, "/repo", "parse keeps repo")
+  eq(meta_tour.branch, "feat/test", "parse keeps branch")
+  eq(meta_tour.head, "abc1234", "parse keeps HEAD alias")
+  local junk_meta = assert(tour_mod.parse({
+    timestamp = "soon",
+    steps = { { file = "a.lua", line = 1, why = "Junk meta step." } },
+  }, root, "/t.json"))
+  eq(junk_meta.timestamp, nil, "parse drops a non-numeric timestamp")
+  eq(junk_meta.repo, root, "parse repo defaults to the resolution root")
+
+  -- parse: malformed tours fail with the step named, never a partial tour.
+  local bad, bad_err = tour_mod.parse({ steps = { { line = 1, why = "x" } } }, root, "/t.json")
+  eq(bad, nil, "parse missing file rejected")
+  contains(bad_err, "step 1", "parse missing file names the step")
+  contains(bad_err, "missing file", "parse missing file says why")
+  local bad2, bad_err2 = tour_mod.parse({ steps = { { file = "a.lua", line = "soon", why = "x" } } }, root, "/t.json")
+  eq(bad2, nil, "parse non-number line rejected")
+  contains(bad_err2, "not a number", "parse non-number line says why")
+  local bad3, bad_err3 = tour_mod.parse({ steps = {} }, root, "/t.json")
+  eq(bad3, nil, "parse empty steps rejected")
+  contains(bad_err3, "no steps", "parse empty steps says why")
+
+  -- hud lines: 1-row/1-col padding, location first, why wrapped and
+  -- indented, ranges per step (offset by the top padding row).
+  local lines, ranges = hud._lines(parsed, 40)
+  eq(lines[1], "", "hud top padding row")
+  eq(lines[2], " 1. src/api.ts:10-20", "hud location line padded left")
+  local why_line = assert(lines[3])
+  contains(why_line, "Entry point validates", "hud why line")
+  eq(why_line:sub(1, 4), "    ", "hud why line padded and indented")
+  eq(lines[#lines], "", "hud bottom padding row")
+  local first_range = assert(ranges[1])
+  local second_range = assert(ranges[2])
+  eq(first_range.first, 2, "hud first step starts after the top padding row")
+  eq(second_range.first > first_range.last, true, "hud second step follows the first")
+
+  -- hud lines: a location longer than the width truncates instead of wrapping.
+  local long_tour = assert(tour_mod.parse({
+    steps = { { file = "very/long/path/to/some/file.lua", line = 12, why = "Why." } },
+  }, "/repo", "/repo/.debrief.json"))
+  local long_lines = hud._lines(long_tour, 20)
+  local long_loc = assert(long_lines[2])
+  eq(#long_loc <= 20, true, "hud long location truncated to width")
+  contains(long_loc, "...", "hud long location ends with ellipsis")
+
+  -- pending lines: the spinner glyph advances with the frame.
+  local pending_first = table.concat(hud._pending_lines(60, 1), "\n")
+  local pending_second = table.concat(hud._pending_lines(60, 2), "\n")
+  contains(pending_first, "waiting for the agent", "pending lines name the wait")
+  eq(pending_first == pending_second, false, "pending spinner frame changes the glyph")
+
+  -- store path (no path option set yet): one file per (repository, branch)
+  -- in the data dir, revoir-style: <hash>-<sanitized branch>.json, detached
+  -- keyed to the commit, and meta naming repo/branch/head/timestamp.
+  local store_repo = vim.fn.tempname()
+  vim.fn.mkdir(store_repo, "p")
+  local function run_git(args)
+    vim.fn.system(args)
+    eq(vim.v.shell_error, 0, "store fixture git succeeds")
+  end
+  run_git({ "git", "init", "-q", "-b", "feat/test", store_repo })
+  local store_root = assert(tour_mod.git_root(store_repo))
+  local feat_path = tour_mod.default_path(store_repo)
+  local data_prefix = vim.fn.stdpath("data") .. "/debrief/"
+  eq(feat_path:sub(1, #data_prefix), data_prefix, "store tour lives in the data dir")
+  eq(feat_path:sub(-#"feat_test.json"), "feat_test.json", "store tour sanitizes the branch name")
+  run_git({ "git", "-C", store_root, "symbolic-ref", "HEAD", "refs/heads/other" })
+  local other_path = tour_mod.default_path(store_repo)
+  eq(other_path:sub(-#"-other.json"), "-other.json", "store tour follows the branch")
+  eq(other_path ~= feat_path, true, "different branches get different tour files")
+  run_git({
+    "git",
+    "-C",
+    store_root,
+    "-c",
+    "user.email=t@example.com",
+    "-c",
+    "user.name=t",
+    "commit",
+    "-q",
+    "--allow-empty",
+    "-m",
+    "init",
+  })
+  local short_head = assert(tour_mod.head_of(store_root))
+  run_git({ "git", "-C", store_root, "checkout", "-q", "--detach", "HEAD" })
+  local detached_path = tour_mod.default_path(store_repo)
+  local detached_suffix = "-detached-" .. short_head .. ".json"
+  eq(detached_path:sub(-#detached_suffix), detached_suffix, "detached HEAD keys the store to the commit")
+  eq(tour_mod.branch_of(store_root), nil, "detached HEAD has no branch")
+  eq(tour_mod.legacy_path(store_repo), store_root .. "/.debrief.json", "legacy path stays at the repo root")
+  local store_meta = tour_mod.meta(store_root)
+  eq(store_meta.repo, store_root, "meta names the repo")
+  eq(store_meta.head, short_head, "meta names the short HEAD")
+  eq(store_meta.branch, nil, "meta has no branch when detached")
+  eq(type(store_meta.timestamp), "number", "meta carries a timestamp")
+  vim.fn.delete(store_repo, "rf")
+  local plain_dir = vim.fn.tempname()
+  vim.fn.mkdir(plain_dir, "p")
+  eq(
+    tour_mod.default_path(plain_dir):sub(-#"-detached.json"),
+    "-detached.json",
+    "no-git store falls back to a detached segment"
+  )
+  vim.fn.delete(plain_dir, "rf")
+
+  -- configured path: non-normalized absolute and ~ paths stay absolute.
+  tour_mod.setup("/abs/../debrief.json")
+  eq(tour_mod.default_path(), "/debrief.json", "default_path keeps non-normalized absolute path")
+  tour_mod.setup("~/debrief.json")
+  eq(tour_mod.default_path(), vim.fn.expand("~") .. "/debrief.json", "default_path expands ~")
+  tour_mod.setup(".debrief.json")
+
+  -- prompt: names the file, the schema, and the logical ordering rule.
+  local text = prompt_mod.build("/repo/.debrief.json", "/repo")
+  contains(text, "/repo/.debrief.json", "prompt names the tour path")
+  contains(text, '"steps"', "prompt shows the schema")
+  contains(text, "entry point first", "prompt demands logical order")
+  contains(text, "relative to the repository root (/repo)", "prompt states step paths resolve against the repo root")
+  contains(text, '"timestamp":', "prompt schema carries timestamp")
+  contains(text, '"repo": "/repo"', "prompt stamps the repo")
+  contains(text, '"branch": null', "prompt renders a missing branch as null")
+  contains(text, '"head": null', "prompt renders a missing head as null")
+
+  -- deliver: a direct agent session is a plain subprocess — a fake
+  -- `opencode` on PATH stands in for the real CLI (stdin prompt, then exit).
+  local fakebin = vim.fn.tempname()
+  vim.fn.mkdir(fakebin, "p")
+  local fake_seen = fakebin .. "/prompt_seen.txt"
+  local function fake_agent(name, body)
+    local path = fakebin .. "/" .. name
+    vim.fn.writefile(vim.split(body, "\n"), path)
+    vim.fn.setfperm(path, "rwxr-xr-x")
+  end
+  local fake_orig_path = vim.env.PATH
+  vim.env.PATH = fakebin .. ":" .. fake_orig_path
+
+  -- deliver: a nonzero agent exit is a failure carrying its code.
+  fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nexit 3")
+  prompt_mod.setup({ agent = "opencode" })
+  local delivered, deliver_err
+  prompt_mod.deliver("x", function(sent_ok, sent_err)
+    delivered, deliver_err = sent_ok, sent_err
+  end, fakebin)
+  local failed_done = vim.wait(3000, function()
+    return delivered ~= nil
+  end, 50)
+  eq(failed_done, true, "agent exit reports back")
+  eq(delivered, false, "nonzero agent exit reported as failure")
+  contains(deliver_err or "", "code 3", "agent failure keeps exit code")
+
+  -- deliver/request: a successful run is silent, reports completion (the
+  -- tour file exists by then), and still hands off to watch.
+  fake_agent("opencode", "#!/bin/sh\ncat > " .. fake_seen .. "\nprintf 'agent output\\n'\nexit 0")
+  local notified = {}
+  local prev_notify = vim.notify
+  vim.notify = function(msg)
+    table.insert(notified, msg)
+  end
+  local requested_path, requested_completed
+  prompt_mod.request(function(path, _, completed)
+    requested_path, requested_completed = path, completed
+  end)
+  local requested_done = vim.wait(3000, function()
+    return requested_path ~= nil
+  end, 50)
+  vim.notify = prev_notify
+  eq(requested_done, true, "request reports back")
+  eq(#notified, 0, "successful request notifies nothing")
+  contains(requested_path or "", ".debrief.json", "successful request still hands off to watch")
+  eq(requested_completed, true, "direct agent request reports completion")
+  contains(table.concat(vim.fn.readfile(fake_seen), "\n"), ".debrief.json", "agent received the tour prompt on stdin")
+
+  -- deliver: stdin adapters (opencode) get the prompt on stdin in the cwd.
+  local stdin_delivered, stdin_completed
+  prompt_mod.deliver("STDIN_MARKER", function(sent_ok, _, completed)
+    stdin_delivered, stdin_completed = sent_ok, completed
+  end, fakebin)
+  local stdin_done = vim.wait(3000, function()
+    return stdin_delivered ~= nil
+  end, 50)
+  eq(stdin_done, true, "stdin delivery reports back")
+  eq(stdin_delivered, true, "stdin delivery reports success")
+  eq(stdin_completed, true, "stdin delivery reports completion")
+  contains(table.concat(vim.fn.readfile(fake_seen), "\n"), "STDIN_MARKER", "stdin adapter receives the prompt")
+
+  -- deliver: argv adapters (claude) get the prompt through {prompt}.
+  fake_agent("claude", "#!/bin/sh\nprintf '%s' \"$4\" > " .. fakebin .. "/argv_seen.txt\nexit 0")
+  prompt_mod.setup({ agent = "claude" })
+  local argv_delivered
+  prompt_mod.deliver("ARGV_MARKER", function(sent_ok)
+    argv_delivered = sent_ok
+  end, fakebin)
+  local argv_done = vim.wait(3000, function()
+    return argv_delivered ~= nil
+  end, 50)
+  eq(argv_done, true, "argv delivery reports back")
+  eq(argv_delivered, true, "argv delivery reports success")
+  eq(
+    table.concat(vim.fn.readfile(fakebin .. "/argv_seen.txt"), "\n"),
+    "ARGV_MARKER",
+    "argv adapter receives the prompt"
+  )
+
+  -- deliver: agent.model expands to the adapter's --model flag pair.
+  fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/args_seen.txt\nexit 0")
+  prompt_mod.setup({ agent = "opencode", model = "test-model-1" })
+  local model_delivered
+  prompt_mod.deliver("MODEL_MARKER", function(sent_ok)
+    model_delivered = sent_ok
+  end, fakebin)
+  local model_done = vim.wait(3000, function()
+    return model_delivered ~= nil
+  end, 50)
+  eq(model_done, true, "model delivery reports back")
+  eq(model_delivered, true, "model delivery reports success")
+  contains(
+    table.concat(vim.fn.readfile(fakebin .. "/args_seen.txt"), "\n"),
+    "--model\ntest-model-1",
+    "model expands to flag plus value"
+  )
+  prompt_mod.setup({ agent = "opencode" })
+
+  -- deliver: an unknown configured agent fails by name, listing the
+  -- supported adapters, and spawns nothing.
+  prompt_mod.setup({ agent = "nosuchagent" })
+  local unknown_delivered, unknown_err
+  prompt_mod.deliver("x", function(sent_ok, sent_err)
+    unknown_delivered, unknown_err = sent_ok, sent_err
+  end, fakebin)
+  eq(unknown_delivered, false, "unknown agent reported as failure")
+  contains(unknown_err or "", "unknown agent", "unknown agent error says why")
+  contains(unknown_err or "", "nosuchagent", "unknown agent error names the tool")
+  contains(unknown_err or "", "opencode", "unknown agent error lists supported adapters")
+
+  -- deliver: a configured adapter whose CLI is not in PATH fails by name
+  -- and spawns nothing (PATH here holds only the fake opencode/claude).
+  prompt_mod.setup({ agent = "gemini" })
+  vim.env.PATH = fakebin
+  local ghost_delivered, ghost_err
+  prompt_mod.deliver("x", function(sent_ok, sent_err)
+    ghost_delivered, ghost_err = sent_ok, sent_err
+  end, fakebin)
+  vim.env.PATH = fake_orig_path
+  prompt_mod.setup({})
+  eq(ghost_delivered, false, "missing CLI reported as failure")
+  contains(ghost_err or "", "gemini", "missing CLI error names the agent")
+  contains(ghost_err or "", "not found in PATH", "missing CLI error says why")
+  vim.fn.delete(fakebin, "rf")
+
+  -- integration: load a tour from disk, walk it, wrap at both ends.
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  vim.fn.writefile({ "one", "two", "three", "four", "five" }, dir .. "/a.ts")
+  vim.fn.writefile({ "x", "y", "z" }, dir .. "/b.ts")
+  local function write_tour(title)
+    local body = vim.fn.json_encode({
+      title = title,
+      steps = {
+        { file = "a.ts", line = 3, why = "Start in a." },
+        { file = "b.ts", line = 2, end_line = 3, why = "Then b." },
+      },
+    })
+    vim.fn.writefile(vim.split(body, "\n"), dir .. "/.debrief.json")
+  end
+  write_tour("Round one")
+
+  -- opts.agent.tool names the direct adapter: accepted without a warning.
+  -- The old opts.sidekick.tool still works, as a deprecated alias for it.
+  local warnings = {}
+  local orig_notify = vim.notify
+  vim.notify = function(msg)
+    table.insert(warnings, msg)
+  end
+  require("debrief").setup({ agent = { tool = "opencode", model = "test-model-1" } })
+  eq(#warnings, 0, "agent option accepted without unknown-option warning")
+  eq(prompt_mod.resolve_agent(), "opencode", "agent option names the adapter")
+  warnings = {}
+  require("debrief").setup({ sidekick = { tool = "claude" } })
+  vim.notify = orig_notify
+  contains(warnings[1] or "", "sidekick is deprecated", "sidekick option warns as deprecated")
+  eq(prompt_mod.resolve_agent(), "claude", "deprecated sidekick option still names the adapter")
+
+  -- a non-string path warns and keeps the previously configured path.
+  local before_path = tour_mod.default_path()
+  warnings = {}
+  vim.notify = function(msg)
+    table.insert(warnings, msg)
+  end
+  ---@diagnostic disable-next-line: param-type-mismatch
+  require("debrief").setup({ path = 42 })
+  vim.notify = orig_notify
+  contains(warnings[1] or "", "path must be a string", "non-string path warns by name")
+  eq(tour_mod.default_path(), before_path, "non-string path keeps previous path")
+
+  -- malformed option shapes warn by name instead of throwing or being ignored.
+  warnings = {}
+  vim.notify = function(msg)
+    table.insert(warnings, msg)
+  end
+  ---@diagnostic disable-next-line: param-type-mismatch
+  require("debrief").setup({ hud = "top_right" })
+  ---@diagnostic disable-next-line: param-type-mismatch
+  require("debrief").setup({ agent = "claude" })
+  ---@diagnostic disable-next-line: param-type-mismatch
+  require("debrief").setup({ hud = { width = 2, position = "middle" } })
+  vim.notify = orig_notify
+  eq(#warnings >= 3, true, "malformed hud/agent options warn instead of throwing")
+  local all_warnings = table.concat(warnings, "\n")
+  contains(all_warnings, "hud must be a table", "string hud warns as a table")
+  contains(all_warnings, "agent must be a table", "string agent warns as a table")
+  contains(all_warnings, "hud.position", "bad hud position warns by name")
+  contains(all_warnings, "hud.width", "bad hud width warns by name")
+
+  local sent
+  require("debrief").setup({
+    request = {
+      sink = function(text_in, done)
+        sent = text_in
+        done(true)
+      end,
+    },
+  })
+  require("debrief").request()
+  contains(sent, ".debrief.json", "request sink receives the prompt")
+
+  local ar = require("debrief")
+
+  -- highlights: DebriefLine is background-only, so a Visual foreground
+  -- cannot flatten syntax colors on the step's lines (see init.lua).
+  local line_hl = vim.api.nvim_get_hl(0, { name = "DebriefLine", link = false })
+  eq(line_hl.fg, nil, "DebriefLine has no foreground by default")
+  eq(line_hl.ctermfg, nil, "DebriefLine has no cterm foreground by default")
+  eq(type(line_hl.bg), "number", "DebriefLine has a background by default")
+
+  local current_hl = vim.api.nvim_get_hl(0, { name = "DebriefCurrent", link = false })
+  eq(current_hl.fg, nil, "DebriefCurrent has no foreground by default")
+  eq(type(current_hl.bg), "number", "DebriefCurrent has a background by default")
+  eq(current_hl.bg, line_hl.bg, "DebriefCurrent shares the DebriefLine background")
+
+  local title_link = vim.api.nvim_get_hl(0, { name = "DebriefTitle", link = true })
+  eq(title_link.link, "Function", "DebriefTitle links to Function by default")
+  local title_hl = vim.api.nvim_get_hl(0, { name = "DebriefTitle", link = false })
+  local function_hl = vim.api.nvim_get_hl(0, { name = "Function", link = false })
+  eq(title_hl.fg, function_hl.fg, "DebriefTitle takes the Function foreground")
+  local dim_title_link = vim.api.nvim_get_hl(0, { name = "DebriefTitleDim", link = true })
+  eq(dim_title_link.link, "Comment", "DebriefTitleDim links to Comment by default")
+
+  vim.api.nvim_set_hl(0, "Visual", { fg = 0xff0000, bg = 0x646464 })
+  vim.cmd("highlight clear DebriefLine")
+  vim.cmd("highlight clear DebriefCurrent")
+  vim.cmd("highlight clear DebriefTitle")
+  vim.api.nvim_exec_autocmds("ColorScheme", {})
+  local custom_line_hl = vim.api.nvim_get_hl(0, { name = "DebriefLine", link = false })
+  eq(custom_line_hl.fg, nil, "DebriefLine gains no foreground from a Visual fg")
+  eq(custom_line_hl.ctermfg, nil, "DebriefLine gains no cterm foreground from a Visual fg")
+  eq(type(custom_line_hl.bg), "number", "ColorScheme redefines DebriefLine background")
+  local custom_current_hl = vim.api.nvim_get_hl(0, { name = "DebriefCurrent", link = false })
+  eq(custom_current_hl.fg, nil, "DebriefCurrent gains no foreground from a Visual fg")
+  eq(custom_line_hl.bg, 0x646464, "ColorScheme redefines DebriefLine with the raw Visual background")
+  eq(custom_current_hl.bg, custom_line_hl.bg, "ColorScheme redefines DebriefCurrent with the DebriefLine background")
+
+  -- a Visual with no background falls back to its foreground.
+  vim.api.nvim_set_hl(0, "Visual", { fg = 0x112233 })
+  vim.cmd("highlight clear DebriefLine")
+  vim.api.nvim_exec_autocmds("ColorScheme", {})
+  local fg_only_hl = vim.api.nvim_get_hl(0, { name = "DebriefLine", link = false })
+  eq(fg_only_hl.bg, 0x112233, "Visual without bg falls back to fg as bg")
+
+  local custom_title_link = vim.api.nvim_get_hl(0, { name = "DebriefTitle", link = true })
+  eq(custom_title_link.link, "Function", "ColorScheme redefines DebriefTitle as a Function link")
+  vim.cmd("colorscheme default")
+
+  -- the HUD recolours its cursor from the saved `guicursor` (global-only)
+  -- only while focused, and turns off cursorline/column in its window.
+  local original_guicursor = vim.o.guicursor
+  vim.o.cursorline = true
+  eq(ar.load(dir .. "/.debrief.json"), true, "load succeeds")
+  eq(assert(ar.tour()).title, "Round one", "load sets the tour")
+  eq(vim.fn.expand("%:t"), "a.ts", "load jumps to the first step file")
+  eq(vim.api.nvim_win_get_cursor(0)[1], 3, "load lands on the first step line")
+  eq(vim.o.guicursor, original_guicursor, "unfocused HUD leaves guicursor alone")
+  ---@type number|nil
+  local hud_win
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(win).relative ~= "" then
+      hud_win = win
+    end
+  end
+  eq(vim.wo[assert(hud_win)].cursorline, false, "HUD window disables cursorline")
+  eq(vim.wo[assert(hud_win)].cursorcolumn, false, "HUD window disables cursorcolumn")
+
+  local function line_marks()
+    local ns_id = vim.api.nvim_get_namespaces()["debrief.line"]
+    return vim.api.nvim_buf_get_extmarks(0, ns_id, 0, -1, { details = true })
+  end
+  local marks = line_marks()
+  eq(#marks, 1, "load places one step highlight")
+  eq(marks[1][2], 2, "single-line step highlight starts on its row")
+  eq(marks[1][4].end_row, 2, "single-line step highlight ends on its row")
+  eq(marks[1][4].line_hl_group, "DebriefLine", "step highlight uses DebriefLine")
+
+  local floats = 0
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(win).relative ~= "" then
+      floats = floats + 1
+    end
+  end
+  eq(floats, 1, "load opens one HUD float")
+  ---@type string[]|nil
+  local hud_lines
+  ---@type table[]|nil
+  local hud_title
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(win).relative ~= "" then
+      hud_lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+      ---@cast hud_title table[]
+      hud_title = vim.api.nvim_win_get_config(win).title
+    end
+  end
+  hud_title = assert(hud_title)
+  hud_lines = assert(hud_lines)
+  local title_chunk = assert(hud_title[1])
+  eq(title_chunk[1], " Round one (1/2) ", "hud title shows the tour title and step count")
+  eq(title_chunk[2], "DebriefTitleDim", "unfocused hud title uses the dimmed group")
+  eq(hud_lines[1], "", "hud buffer starts with the padding row")
+  eq(hud_lines[#hud_lines], "", "hud buffer ends with the padding row")
+  eq(assert(hud_lines[2]):sub(1, 3), " 1.", "hud buffer first step is padded left")
+
+  ar.next()
+  eq(vim.fn.expand("%:t"), "b.ts", "next jumps to the second step file")
+  eq(vim.api.nvim_win_get_cursor(0)[1], 2, "next lands on the second step line")
+  marks = line_marks()
+  eq(#marks, 1, "next places one step highlight")
+  eq(marks[1][2], 1, "multi-line step highlight starts on its row")
+  eq(marks[1][4].end_row, 2, "multi-line step highlight ends on its last row, not one past it")
+  eq(ar.current(), 2, "next advances the index")
+  local a_buf = assert(vim.fn.bufnr(dir .. "/a.ts"))
+  local a_marks = vim.api.nvim_buf_get_extmarks(a_buf, vim.api.nvim_get_namespaces()["debrief.line"], 0, -1, {})
+  eq(#a_marks, 0, "jump clears the previous file highlight")
+
+  ar.next()
+  eq(ar.current(), 1, "next wraps to the first step")
+
+  ar.prev()
+  eq(ar.current(), 2, "prev wraps to the last step")
+
+  -- out-of-range agent line numbers clamp instead of throwing on the extmark.
+  vim.fn.writefile({
+    vim.fn.json_encode({
+      title = "Out of range",
+      steps = { { file = "a.ts", line = 99, end_line = 120, why = "Past the end." } },
+    }),
+  }, dir .. "/oor.json")
+  eq(ar.load(dir .. "/oor.json"), true, "load tolerates out-of-range step lines")
+  eq(vim.api.nvim_win_get_cursor(0)[1], 5, "out-of-range step clamps cursor to the last line")
+  marks = line_marks()
+  eq(#marks, 1, "out-of-range step still highlights")
+  eq(marks[1][2], 4, "out-of-range highlight starts on the last row")
+  eq(marks[1][4].end_row, 4, "out-of-range highlight ends on the last row")
+  eq(ar.load(dir .. "/.debrief.json"), true, "reload the two-step tour after out-of-range check")
+  ar.next()
+  eq(ar.current(), 2, "restored to step 2 after out-of-range check")
+
+  -- a jump lands in the current tab, not the tab the HUD was opened from.
+  vim.cmd("tabnew")
+  local new_tab = vim.api.nvim_get_current_tabpage()
+  ar.next()
+  eq(vim.api.nvim_get_current_tabpage(), new_tab, "jump stays in the current tab")
+  eq(vim.fn.expand("%:t"), "a.ts", "jump in new tab opens the step file")
+  vim.cmd("tabclose")
+  ar.next()
+  eq(ar.current(), 2, "restored to step 2 after tab check")
+
+  -- watcher: an agent rewrite reloads in place and keeps the current step.
+  write_tour("Round two")
+  local reloaded = vim.wait(3000, function()
+    local current_tour = ar.tour()
+    return current_tour ~= nil and current_tour.title == "Round two"
+  end, 50)
+  eq(reloaded, true, "watcher reloads a rewritten tour")
+  eq(ar.current(), 2, "reload keeps the current step")
+
+  -- toggle: hides the HUD without forgetting the tour; showing again resumes
+  -- the current step. With no tour in hand it loads the configured tour.
+  local function hud_visible()
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        return true
+      end
+    end
+    return false
+  end
+  local function focused_float()
+    return vim.api.nvim_win_get_config(vim.api.nvim_get_current_win()).relative ~= ""
+  end
+  local function pending_visible()
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local pending_lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+        for _, line in ipairs(pending_lines) do
+          if line:find("waiting for the agent", 1, true) then
+            return true
+          end
+        end
+      end
+    end
+    return false
+  end
+  local function code_state()
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative == "" then
+        local code_buf = vim.api.nvim_win_get_buf(win)
+        local code_marks = vim.api.nvim_buf_get_extmarks(
+          code_buf,
+          vim.api.nvim_get_namespaces()["debrief.line"],
+          0,
+          -1,
+          { details = true }
+        )
+        return code_buf, vim.api.nvim_win_get_cursor(win), code_marks
+      end
+    end
+    return nil, nil, {}
+  end
+  ar.setup({ path = dir .. "/.debrief.json" })
+  eq(hud_visible(), true, "toggle block starts with the HUD visible")
+  eq(ar.toggle(), false, "toggle hides a visible HUD")
+  eq(hud_visible(), false, "toggle hide closes the HUD window")
+  eq(assert(ar.tour()).title, "Round two", "toggle hide keeps the tour loaded")
+  eq(ar.current(), 2, "toggle hide keeps the current step")
+  vim.cmd("Debrief toggle")
+  eq(hud_visible(), true, "toggle command shows a hidden HUD")
+  eq(ar.current(), 2, "toggle show resumes the current step")
+  eq(focused_float(), true, "toggle show focuses the HUD")
+  eq(ar.toggle(), false, "toggle hides again")
+  ar._command({ "close" })
+  eq(ar.tour(), nil, "close forgets the tour")
+  eq(ar.toggle(), true, "toggle with no tour loads and shows")
+  eq(ar.current(), 1, "toggle load starts at the first step")
+  eq(hud_visible(), true, "toggle load opens the HUD")
+  eq(focused_float(), true, "toggle load focuses the HUD")
+  ar._command({ "close" })
+  eq(ar.tour(), nil, "close after toggle load forgets the tour")
+
+  -- toggle while a request is pending (watching, no tour yet) cancels the wait:
+  -- a later agent rewrite must not pop the HUD back up.
+  ar.setup({
+    path = dir .. "/.debrief.json",
+    request = {
+      sink = function(_, done)
+        done(true)
+      end,
+    },
+  })
+  ar.request()
+  eq(pending_visible(), true, "pending request shows the waiting modal")
+  local function spinner_line()
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local hud_text = table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false), "\n")
+        if hud_text:find("waiting for the agent", 1, true) then
+          return hud_text
+        end
+      end
+    end
+    return ""
+  end
+  local spinner_before = spinner_line()
+  eq(spinner_before ~= "", true, "pending spinner shows while waiting")
+  local animated = vim.wait(3000, function()
+    return spinner_line() ~= spinner_before
+  end, 20)
+  eq(animated, true, "pending spinner animates while waiting")
+  eq(ar.toggle(), false, "toggle cancels a pending request")
+  eq(pending_visible(), false, "toggle cancel hides the waiting modal")
+  write_tour("Round three")
+  local appeared = vim.wait(800, function()
+    return ar.tour() ~= nil
+  end, 50)
+  eq(appeared, false, "cancelled request does not load the rewritten tour")
+  write_tour("Round two")
+
+  -- a tour arriving in response to a transparent request opens the HUD
+  -- on arrival and takes focus.
+  ar.request()
+  eq(pending_visible(), true, "waiting modal shows before the tour arrives")
+  eq(focused_float(), false, "waiting modal does not take focus")
+  vim.cmd("edit " .. dir .. "/b.ts")
+  write_tour("Round requested")
+  local requested = vim.wait(3000, function()
+    local current_tour = ar.tour()
+    return current_tour ~= nil and current_tour.title == "Round requested"
+  end, 50)
+  eq(requested, true, "requested tour loads on arrival")
+  eq(pending_visible(), false, "waiting modal hides when the tour arrives")
+  eq(hud_visible(), true, "requested tour opens the HUD on arrival")
+  eq(focused_float(), true, "requested tour HUD takes focus on arrival")
+  local requested_buf, requested_cursor, requested_marks = code_state()
+  eq(
+    vim.fn.fnamemodify(vim.api.nvim_buf_get_name(assert(requested_buf)), ":t"),
+    "a.ts",
+    "requested tour jumps the code to the first step file"
+  )
+  eq(requested_cursor[1], 3, "requested tour lands the code on the first step line")
+  eq(#requested_marks, 1, "requested tour selects the first step in the code")
+  eq(requested_marks[1][2], 2, "requested tour highlight starts on the first step row")
+  eq(requested_marks[1][4].end_row, 2, "requested tour highlight ends on the first step row")
+
+  -- focused, the HUD cursor takes the current-step row colours so it
+  -- merges into the highlight instead of sitting on it as a block, and
+  -- the title takes the bright group.
+  contains(vim.o.guicursor, "n:block-DebriefHudCursor", "focused HUD recolours the normal-mode cursor")
+  local hud_cursor_hl = vim.api.nvim_get_hl(0, { link = false, name = "DebriefHudCursor" })
+  local hud_current_hl = vim.api.nvim_get_hl(0, { link = false, name = "DebriefCurrent" })
+  local normal_hl = vim.api.nvim_get_hl(0, { link = false, name = "Normal" })
+  local expected_cursor_fg = hud_current_hl.fg or normal_hl.fg
+  eq(hud_cursor_hl.bg, hud_current_hl.bg, "HUD cursor background matches the current-step row")
+  eq(hud_cursor_hl.fg, expected_cursor_fg, "HUD cursor foreground matches the current-step row")
+  local focused_title = assert(vim.api.nvim_win_get_config(vim.api.nvim_get_current_win()).title)
+  local focused_chunk = assert(focused_title[1])
+  eq(focused_chunk[2], "DebriefTitle", "focused hud title uses the bright group")
+
+  -- <CR> in the HUD jumps to the step buffer, hides the HUD, and stays
+  -- in the code; tour and step highlight survive the hide.
+  hud.goto_index(2)
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(win).relative ~= "" then
+      hud_win = win
+    end
+  end
+  local dimmed_title = assert(vim.api.nvim_win_get_config(assert(hud_win)).title)
+  local dimmed_chunk = assert(dimmed_title[1])
+  eq(dimmed_chunk[2], "DebriefTitleDim", "leaving the HUD dims its title")
+  hud.focus()
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "mx", false)
+  eq(hud_visible(), false, "<CR> hides the HUD")
+  eq(focused_float(), false, "<CR> leaves focus in the code")
+  eq(vim.fn.expand("%:t"), "b.ts", "<CR> jumps to the step file")
+  eq(vim.api.nvim_win_get_cursor(0)[1], 2, "<CR> lands on the step line")
+  eq(assert(ar.tour()).title, "Round requested", "<CR> hide keeps the tour loaded")
+  eq(vim.o.guicursor, original_guicursor, "leaving the HUD restores guicursor")
+  vim.o.cursorline = false
+  marks = line_marks()
+  eq(#marks, 1, "<CR> hide keeps the step highlight")
+  write_tour("Round two")
+
+  -- a hidden HUD stays hidden on resize, and a watcher reload while hidden
+  -- still updates the tour without popping the HUD back up.
+  eq(ar.load(dir .. "/.debrief.json"), true, "load for hidden-HUD checks")
+  eq(ar.toggle(), false, "hide HUD for resize check")
+  vim.api.nvim_exec_autocmds("VimResized", {})
+  local reopened = vim.wait(300, function()
+    return hud_visible()
+  end, 50)
+  eq(reopened, false, "VimResized does not reopen a hidden HUD")
+  eq(hud_visible(), false, "HUD still hidden after resize")
+  write_tour("Round four")
+  local reloaded_hidden = vim.wait(3000, function()
+    return assert(ar.tour()).title == "Round four"
+  end, 50)
+  eq(reloaded_hidden, true, "hidden tour still reloads on rewrite")
+  eq(hud_visible(), false, "watcher reload does not reopen a hidden HUD")
+  write_tour("Round two")
+  ar._command({ "close" })
+
+  -- a failed delivery hides the waiting modal at once.
+  ar._command({ "close" })
+  ar.setup({
+    path = dir .. "/.debrief.json",
+    request = {
+      sink = function(_, done)
+        done(false, "boom")
+      end,
+    },
+  })
+  ar.request()
+  eq(pending_visible(), false, "failed request hides the waiting modal")
+
+  -- a direct agent reports completion only after writing the tour: the
+  -- modal hides and the tour loads on completion, watcher baseline aside.
+  local direct_dir = vim.fn.tempname()
+  vim.fn.mkdir(direct_dir, "p")
+  vim.fn.writefile({ "x" }, direct_dir .. "/a.ts")
+  local direct_bin = vim.fn.tempname()
+  vim.fn.mkdir(direct_bin, "p")
+  local direct_script = direct_bin .. "/opencode"
+  vim.fn.writefile({
+    "#!/bin/sh",
+    "cat >/dev/null",
+    "cat > " .. direct_dir .. "/.debrief.json <<'EOF'",
+    '{"title":"Direct tour","steps":[{"file":"a.ts","line":1,"why":"Written by the direct agent."}]}',
+    "EOF",
+    "exit 0",
+  }, direct_script)
+  vim.fn.setfperm(direct_script, "rwxr-xr-x")
+  local direct_orig_path = vim.env.PATH
+  vim.env.PATH = direct_bin .. ":" .. direct_orig_path
+  ar.setup({ path = direct_dir .. "/.debrief.json", agent = { tool = "opencode" } })
+  vim.cmd("edit " .. dir .. "/b.ts")
+  ar.request()
+  eq(pending_visible(), true, "direct request shows the waiting modal while running")
+  local direct_loaded = vim.wait(5000, function()
+    local current_tour = ar.tour()
+    return current_tour ~= nil and current_tour.title == "Direct tour"
+  end, 50)
+  vim.env.PATH = direct_orig_path
+  eq(direct_loaded, true, "direct completion loads the written tour")
+  eq(pending_visible(), false, "direct completion hides the waiting modal")
+  eq(hud_visible(), true, "direct completion opens the HUD")
+  eq(focused_float(), true, "direct completion focuses the HUD")
+  local direct_buf, direct_cursor, direct_marks = code_state()
+  eq(
+    vim.fn.fnamemodify(vim.api.nvim_buf_get_name(assert(direct_buf)), ":t"),
+    "a.ts",
+    "direct completion jumps the code to the first step file"
+  )
+  eq(direct_cursor[1], 1, "direct completion lands the code on the first step line")
+  eq(#direct_marks, 1, "direct completion selects the first step in the code")
+  ar._command({ "close" })
+  vim.fn.delete(direct_bin, "rf")
+  vim.fn.delete(direct_dir, "rf")
+
+  -- a slow direct agent cancelled mid-run (toggle, then close) must not load,
+  -- watch, or open anything once it finally exits.
+  local cancel_dir = vim.fn.tempname()
+  vim.fn.mkdir(cancel_dir, "p")
+  vim.fn.writefile({ "x" }, cancel_dir .. "/a.ts")
+  local cancel_bin = vim.fn.tempname()
+  vim.fn.mkdir(cancel_bin, "p")
+  local cancel_script = cancel_bin .. "/opencode"
+  vim.fn.writefile({
+    "#!/bin/sh",
+    "cat >/dev/null",
+    "sleep 1",
+    "cat > " .. cancel_dir .. "/.debrief.json <<'EOF'",
+    '{"title":"Late tour","steps":[{"file":"a.ts","line":1,"why":"Written after cancel."}]}',
+    "EOF",
+    "exit 0",
+  }, cancel_script)
+  vim.fn.setfperm(cancel_script, "rwxr-xr-x")
+  local cancel_orig_path = vim.env.PATH
+  vim.env.PATH = cancel_bin .. ":" .. cancel_orig_path
+  ar.setup({ path = cancel_dir .. "/.debrief.json", agent = { tool = "opencode" } })
+  ar._command({ "close" })
+  ar.request()
+  eq(pending_visible(), true, "running direct request shows the waiting modal")
+  eq(ar.toggle(), false, "toggle cancels a running direct request")
+  local late_loaded = vim.wait(2500, function()
+    return ar.tour() ~= nil
+  end, 50)
+  eq(late_loaded, false, "toggle-cancelled direct completion loads nothing")
+  eq(hud_visible(), false, "toggle-cancelled direct completion opens nothing")
+
+  ar.request()
+  eq(pending_visible(), true, "second running request shows the waiting modal")
+  ar.close()
+  local late_loaded2 = vim.wait(2500, function()
+    return ar.tour() ~= nil
+  end, 50)
+  vim.env.PATH = cancel_orig_path
+  eq(late_loaded2, false, "close-cancelled direct completion loads nothing")
+  eq(hud_visible(), false, "close-cancelled direct completion opens nothing")
+  vim.fn.delete(cancel_bin, "rf")
+  vim.fn.delete(cancel_dir, "rf")
+
+  -- the user command itself: `load` takes its path argument, bare opens.
+  vim.cmd("Debrief load " .. dir .. "/.debrief.json")
+  eq(assert(ar.tour()).title, "Round two", "user command load takes a path argument")
+  vim.cmd("Debrief")
+  eq(ar.current(), 1, "bare command opens at the current step")
+  vim.cmd("Debrief close")
+  eq(ar.tour(), nil, "user command close forgets the tour")
+
+  -- read: a missing file errors by path instead of loading an empty tour.
+  local missing, missing_err = tour_mod.read(dir .. "/nope.json")
+  eq(missing, nil, "read missing rejected")
+  contains(missing_err, "nope.json", "read missing names the path")
+
+  -- read: a stored tour resolves steps against its stored repo, not the
+  -- store directory the file lives in; an explicit root wins over both.
+  local store_dir = vim.fn.tempname()
+  vim.fn.mkdir(store_dir, "p")
+  vim.fn.writefile({
+    vim.fn.json_encode({
+      repo = dir,
+      timestamp = 1730000000,
+      branch = "main",
+      head = "abc1234",
+      steps = { { file = "a.ts", line = 1, why = "Stored tour." } },
+    }),
+  }, store_dir .. "/tour.json")
+  local stored = assert(tour_mod.read(store_dir .. "/tour.json"))
+  eq(stored.root, dir, "read resolves against the stored repo")
+  local stored_step = assert(stored.steps[1])
+  eq(stored_step.abs_path, dir .. "/a.ts", "stored tour step resolves into the repo")
+  eq(stored.branch, "main", "read keeps the stored branch")
+  local overridden = assert(tour_mod.read(store_dir .. "/tour.json", "/elsewhere"))
+  local overridden_step = assert(overridden.steps[1])
+  eq(overridden_step.abs_path, "/elsewhere/a.ts", "explicit read root wins over the stored repo")
+  vim.fn.delete(store_dir, "rf")
+
+  -- git is optional: with no git in PATH, lookups degrade instead of throwing.
+  local orig_path = vim.env.PATH
+  vim.env.PATH = "/nonexistent"
+  eq(tour_mod.git_root(vim.fn.getcwd()), nil, "git_root is nil without git")
+  local ok_build = pcall(prompt_mod.build, "/tmp/x.json", vim.fn.getcwd())
+  eq(ok_build, true, "prompt build tolerates missing git")
+  vim.env.PATH = orig_path
+
+  -- health: no error entries with nothing installed but Neovim itself.
+  local sections, errors, ok_msgs = {}, 0, {}
+  local stub = {
+    start = function(name)
+      table.insert(sections, name)
+    end,
+    ok = function(msg)
+      table.insert(ok_msgs, msg)
+    end,
+    warn = function() end,
+    info = function() end,
+    error = function()
+      errors = errors + 1
+    end,
+  }
+  require("debrief.health").check(stub)
+  eq(#sections, 3, "health reports three sections")
+  eq(errors, 0, "health has no errors in a bare setup")
+
+  -- health: a configured agent CLI missing from PATH warns instead of OK.
+  sections, errors, ok_msgs = {}, 0, {}
+  prompt_mod.setup({ agent = "gemini" })
+  local health_path = vim.env.PATH
+  vim.env.PATH = "/nonexistent"
+  require("debrief.health").check(stub)
+  vim.env.PATH = health_path
+  prompt_mod.setup({})
+  eq(errors, 0, "missing agent CLI is not a health error")
+  local gemini_ok = false
+  for _, msg in ipairs(ok_msgs) do
+    if msg:find("gemini", 1, true) then
+      gemini_ok = true
+    end
+  end
+  eq(gemini_ok, false, "missing configured agent CLI is not reported OK")
+
+  print(string.format("debrief tests: OK (%d checks)", checks))
+end
+
+local ok, err = xpcall(main, debug.traceback)
+if not ok then
+  io.stderr:write("debrief tests failed: " .. tostring(err) .. "\n")
+  os.exit(1)
+end
+os.exit(0)
