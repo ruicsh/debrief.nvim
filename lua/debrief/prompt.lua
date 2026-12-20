@@ -1,0 +1,324 @@
+local M = {}
+
+local notify = require("debrief.notify").notify
+local tour_mod = require("debrief.tour")
+
+---One supported agent CLI's headless invocation. `cmd` runs the request to
+---completion and exits; the prompt reaches it on stdin when `stdin` is set,
+---else through the `{prompt}` placeholder element of `cmd`. A `{model}`
+---element expands to `model_flag` plus the configured model, or to nothing
+---when no model is configured (the CLI's own default then applies).
+---@class DebriefAgentAdapter
+---@field cmd string[]
+---@field stdin boolean
+---@field model_flag string
+
+---Built-in direct adapters, keyed by the `agent.tool` name. Each runs a
+---fresh headless session of that CLI in the repository root — no terminal,
+---no pane, no shared conversation — and exits when done. Flags are each
+---CLI's documented programmatic mode with only the tools a tour needs
+---approved: read the diff (git/files) and write the tour file.
+---@type table<string, DebriefAgentAdapter>
+local adapters = {
+  claude = {
+    cmd = { "claude", "-p", "{model}", "--allowedTools", "Bash(git *),Read,Write,Edit", "{prompt}" },
+    stdin = false,
+    model_flag = "--model",
+  },
+  codex = {
+    cmd = { "codex", "exec", "{model}", "--sandbox", "workspace-write", "--skip-git-repo-check", "-" },
+    stdin = true,
+    model_flag = "--model",
+  },
+  copilot = {
+    cmd = { "copilot", "-p", "{prompt}", "{model}", "--allow-all-tools", "--no-ask-user" },
+    stdin = false,
+    model_flag = "--model",
+  },
+  gemini = {
+    cmd = { "gemini", "-p", "{prompt}", "{model}", "--approval-mode=yolo", "--skip-trust" },
+    stdin = false,
+    model_flag = "--model",
+  },
+  opencode = {
+    cmd = { "opencode", "run", "{model}", "--auto" },
+    stdin = true,
+    model_flag = "--model",
+  },
+}
+
+---Fallback order when no tool is configured: the first installed CLI wins.
+local adapter_order = { "opencode", "claude", "codex", "copilot", "gemini" }
+
+---@class DebriefRequestOpts
+---@field agent? string adapter name (opencode, claude, codex, copilot, gemini);
+---  nil auto-detects the first installed adapter
+---@field model? string model passed as the adapter's `--model` flag;
+---  nil uses the CLI's configured default model
+---@field sink? fun(text: string, done: fun(ok?: boolean, err?: string)): boolean|nil receives
+---  the prompt instead of a direct agent; call `done` once it is delivered
+
+---@type DebriefRequestOpts
+local opts = {}
+
+---@param o? DebriefRequestOpts
+function M.setup(o)
+  opts = o or {}
+end
+
+---True when a custom sink replaced the direct agent; the health check uses
+---it so a sink-only setup never claims a missing dependency.
+---@return boolean
+function M.has_sink()
+  return opts.sink ~= nil
+end
+
+---The configured agent adapter, or the first installed one (in
+---`adapter_order`) when none is configured. Nil with an error string when
+---the configured name is not a supported adapter; nil without one when no
+---supported CLI is installed at all.
+---@return string|nil name
+---@return string|nil err
+function M.resolve_agent()
+  if opts.agent then
+    if rawget(adapters, opts.agent) then
+      return opts.agent
+    end
+    local err = string.format("unknown agent %q; supported agents: %s", opts.agent, table.concat(adapter_order, ", "))
+    return nil, err
+  end
+  for _, name in ipairs(adapter_order) do
+    local adapter = adapters[name]
+    if vim.fn.executable(adapter.cmd[1]) == 1 then
+      return name
+    end
+  end
+  return nil
+end
+
+---Executable an adapter runs, for health reporting.
+---@param name string
+---@return string|nil
+function M.agent_cmd(name)
+  local adapter = rawget(adapters, name)
+  if adapter then
+    return adapter.cmd[1]
+  end
+  return nil
+end
+
+---Changed files in `root`, one `git status --porcelain` line each, capped so
+---a huge refactor does not make the prompt itself huge. Empty outside a
+---repository or on a clean tree; the agent still runs its own git commands.
+---@param root string
+---@return string[]
+local function changed_files(root)
+  if vim.fn.executable("git") ~= 1 then
+    return {}
+  end
+  local out = vim.fn.systemlist({ "git", "-C", root, "status", "--porcelain" })
+  if vim.v.shell_error ~= 0 then
+    return {}
+  end
+  local lines = {}
+  for i, text_line in ipairs(out) do
+    if i > 50 then
+      table.insert(lines, string.format("... and %d more", #out - 50))
+      break
+    end
+    table.insert(lines, text_line)
+  end
+  return lines
+end
+
+---The prompt that asks the agent for a tour at `path`: where to write it, the
+---JSON shape, and the ordering and accuracy rules that make it a walkthrough
+---instead of another alphabetical diff listing. The changed-file list is
+---baked in when git can name it, so the agent starts from the right set.
+---@param path string absolute tour file path
+---@param root string repository root the tour steps are relative to
+---@return string
+function M.build(path, root)
+  local meta = tour_mod.meta(root)
+  local lines = {
+    "A coding round just finished. Write a guided walkthrough tour of it to "
+      .. path
+      .. " so a human can read the changes in logical order.",
+    "",
+    "Inspect the changes yourself (git status, git diff, and the current files), then write this JSON:",
+    "",
+    "{",
+    '  "timestamp": ' .. vim.fn.json_encode(meta.timestamp) .. ",",
+    '  "repo": ' .. vim.fn.json_encode(meta.repo) .. ",",
+    '  "branch": ' .. vim.fn.json_encode(meta.branch) .. ",",
+    '  "head": ' .. vim.fn.json_encode(meta.head) .. ",",
+    '  "title": "short name for this round",',
+    '  "summary": "one or two sentences on the whole round",',
+    '  "steps": [',
+    '    { "file": "path/relative/to/the/repository/root", "line": 42, "end_line": 57, "why": "one sentence: what changed here and why" }',
+    "  ]",
+    "}",
+    "",
+    "Rules:",
+    "- Copy timestamp, repo, branch, and head into the tour exactly as shown above; they name the state the line numbers refer to.",
+    "- Step file paths resolve relative to the repository root ("
+      .. root
+      .. "); write them relative to that root, not the tour file's directory.",
+    "- Order steps as a reader should meet them: entry point first, then the core logic, then supporting changes, then tests. Not alphabetical, not diff order.",
+    "- One waypoint per changed file at minimum; add a waypoint where a file changes in two unrelated places.",
+    "- Every line/end_line must point at the current code. Open each file at the lines you claim; never copy line numbers from a diff hunk header unchecked.",
+    "- why is one sentence on the reason for the change, not a restatement of the code.",
+    "- Cover every file you changed. No waypoints for unchanged code.",
+    "- Write only the JSON to the file, then reply with a one-line summary of the round.",
+  }
+  local changed = changed_files(root)
+  if #changed > 0 then
+    table.insert(lines, "")
+    table.insert(lines, "Changed files right now (git status --porcelain):")
+    vim.list_extend(lines, changed)
+  end
+  return table.concat(lines, "\n")
+end
+
+---Run one headless agent session for `text` in `cwd` and report through
+---`finish` when it exits: exit 0 is delivery (`completed`, the tour file is
+---already written by then), anything else is a failure naming the code.
+---Output is drained and discarded; the file the agent writes is the reply.
+---@param name string adapter name, for errors
+---@param adapter DebriefAgentAdapter
+---@param text string
+---@param cwd string
+---@param finish fun(ok?: boolean, err?: string, completed?: boolean)
+local function spawn_agent(name, adapter, text, cwd, finish)
+  local argv = {}
+  local has_placeholder = false
+  for _, part in ipairs(adapter.cmd) do
+    if part == "{prompt}" then
+      has_placeholder = true
+      table.insert(argv, text)
+    elseif part == "{model}" then
+      if type(opts.model) == "string" then
+        table.insert(argv, adapter.model_flag)
+        table.insert(argv, opts.model)
+      end
+    else
+      table.insert(argv, part)
+    end
+  end
+  if not adapter.stdin and not has_placeholder then
+    table.insert(argv, text)
+  end
+  local job = vim.fn.jobstart(argv, {
+    cwd = cwd,
+    on_stdout = function() end,
+    on_stderr = function() end,
+    on_exit = function(_, code)
+      if code == 0 then
+        finish(true, nil, true)
+      else
+        finish(false, string.format("%s exited with code %d", name, code))
+      end
+    end,
+  })
+  if type(job) ~= "number" or job <= 0 then
+    finish(false, "failed to start agent CLI: " .. name)
+    return
+  end
+  if adapter.stdin then
+    local ok_send = pcall(vim.fn.chansend, job, text)
+    pcall(vim.fn.chanclose, job, "stdin")
+    if not ok_send then
+      finish(false, "failed to send the prompt to " .. name)
+    end
+  end
+end
+
+---Deliver `text` to the agent: the custom sink when configured, else a
+---direct headless agent session (see `adapters`), else the clipboard with
+---instructions. `done(ok, err, completed)` fires once the handoff is
+---judged; `completed` is true only when a direct agent ran to completion,
+---so the tour it wrote exists already — mirroring revoir's send sink
+---contract.
+---@param text string
+---@param done fun(ok?: boolean, err?: string, completed?: boolean)
+---@param cwd? string directory the agent runs in (default: current)
+function M.deliver(text, done, cwd)
+  local finished = false
+  ---@param ok? boolean
+  ---@param err? any
+  ---@param completed? boolean
+  local function finish(ok, err, completed)
+    if finished then
+      return
+    end
+    finished = true
+    done(ok ~= false, err and tostring(err) or nil, completed == true)
+  end
+
+  if opts.sink then
+    local ok, ret = pcall(opts.sink, text, finish)
+    if not ok then
+      finish(false, ret)
+    elseif not finished and ret == false then
+      finish(false, "sink returned false without calling done")
+    end
+    return
+  end
+
+  local name, resolve_err = M.resolve_agent()
+  if resolve_err then
+    finish(false, resolve_err)
+    return
+  end
+  if not name then
+    -- No supported agent CLI in this Neovim: the prompt still reaches any
+    -- external agent through the clipboard, which is the whole request.
+    vim.fn.setreg("+", text)
+    notify("no supported agent CLI found; debrief prompt copied to the clipboard", vim.log.levels.WARN)
+    finish(true)
+    return
+  end
+  local adapter = adapters[name]
+  if vim.fn.executable(adapter.cmd[1]) ~= 1 then
+    local err = string.format("agent CLI %q (%s) not found in PATH", name, adapter.cmd[1])
+    finish(false, err)
+    return
+  end
+  spawn_agent(name, adapter, text, cwd or vim.fn.getcwd(), finish)
+end
+
+---Configured tour path and current repository root.
+---@return string path
+---@return string root
+function M.context()
+  local root = tour_mod.git_root(vim.fn.getcwd()) or vim.fn.getcwd()
+  local path = tour_mod.default_path()
+  -- A stored tour lives outside the repo; make its directory before the
+  -- agent is told to write there, since not every writer creates parents.
+  vim.fn.mkdir(vim.fn.fnamemodify(path, ":h"), "p")
+  return path, root
+end
+
+---Ask an agent for a tour at the configured path: build the prompt for the
+---current repository and deliver it (failures still report). Watching for
+---the file the agent writes is the caller's job (`on_requested` fires on
+---delivery; its third argument, `completed`, marks a direct agent that
+---already ran to completion and wrote the file).
+---@param on_requested fun(path: string, root: string, completed: boolean)
+---@param on_failed? fun(err: string)
+function M.request(on_requested, on_failed)
+  local path, root = M.context()
+  local text = M.build(path, root)
+  M.deliver(text, function(ok, err, completed)
+    if not ok then
+      notify("Failed to send debrief request: " .. tostring(err or "sink reported failure"), vim.log.levels.ERROR)
+      if on_failed then
+        on_failed(err or "sink reported failure")
+      end
+      return
+    end
+    on_requested(path, root, completed == true)
+  end, root)
+end
+
+return M

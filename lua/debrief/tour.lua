@@ -1,0 +1,337 @@
+local M = {}
+
+---@class DebriefStep
+---@field file string path as written in the tour (relative to the tour root unless absolute)
+---@field abs_path string absolute path the HUD jumps to
+---@field line number first line to visit, >= 1
+---@field end_line? number last line of the changed block; nil for a single line
+---@field why string one sentence on what changed here and why it exists
+
+---A tour: steps in the order the agent wants them read.
+---@class DebriefTour
+---@field title string
+---@field summary? string
+---@field steps DebriefStep[]
+---@field path string absolute path of the tour JSON file
+---@field root string directory step paths resolve against (the repository root for a stored tour)
+---@field timestamp? number epoch seconds the tour was written at
+---@field repo string repository root the tour describes (the stored `repo`, else `root`)
+---@field branch? string branch the tour was written on; nil when detached
+---@field head? string short HEAD the tour was written against
+
+---@type string|nil nil keeps the per-(repository, branch) store path (see store_path)
+local configured_path
+
+---@param path string
+---@return boolean
+local function is_abs(path)
+  if vim.fs.isabs then
+    return vim.fs.isabs(path)
+  end
+  return path:sub(1, 1) == "/" or path:match("^%a:[/\\]") ~= nil or path:sub(1, 2) == "\\\\"
+end
+
+---Record the tour file location option: absolute, or relative to the git root.
+---Leaving it unset keeps the per-(repository, branch) store path.
+---@param path? string
+function M.setup(path)
+  -- Non-string values are warned about in init.setup; keep the previous path.
+  if type(path) == "string" then
+    configured_path = path
+  end
+end
+
+---@param args string[]
+---@return string|nil
+local function git_line(args)
+  if vim.fn.executable("git") ~= 1 then
+    return nil
+  end
+  local out = vim.fn.systemlist(args)
+  if vim.v.shell_error ~= 0 or not out[1] or out[1] == "" then
+    return nil
+  end
+  return out[1]
+end
+
+---Git root at or above `dir`, or nil outside a repository or without git.
+---@param dir string
+---@return string|nil
+function M.git_root(dir)
+  if vim.fn.executable("git") ~= 1 then
+    return nil
+  end
+  return git_line({ "git", "-C", dir, "rev-parse", "--show-toplevel" })
+end
+
+---Branch `root` is on, or nil when detached or git cannot answer. symbolic-ref
+---(not rev-parse --abbrev-ref) so an unborn branch of a commit-less repository
+---names itself instead of failing like a detached HEAD does.
+---@param root string
+---@return string|nil
+function M.branch_of(root)
+  return git_line({ "git", "-C", root, "symbolic-ref", "--quiet", "--short", "HEAD" })
+end
+
+---Short HEAD of `root`, or nil outside a repository (or before any commit).
+---@param root string
+---@return string|nil
+function M.head_of(root)
+  return git_line({ "git", "-C", root, "rev-parse", "--short", "HEAD" })
+end
+
+---Identity surviving a clone or a move: the first commit of `root`. A
+---repository with no commit yet falls back to its path until the first
+---commit lands, mirroring revoir.nvim's store keying.
+---@param root string
+---@return string
+local function project_id(root)
+  local id = git_line({ "git", "-C", root, "rev-list", "--max-parents=0", "HEAD" })
+  return id or root
+end
+
+---Store filename hash: truncated sha256 of the identity key, so two
+---repositories cannot collide into one store the way a short hash would.
+---@param str string
+---@return string
+local function hash(str)
+  local digest = vim.fn.sha256(str)
+  return digest:sub(1, 16)
+end
+
+---State a tour written for `root` now names: when, which repository, branch,
+---and short HEAD. The request prompt stamps these into the tour file.
+---@param root string
+---@return { timestamp: number, repo: string, branch: string|nil, head: string|nil }
+function M.meta(root)
+  local branch = M.branch_of(root)
+  local head = M.head_of(root)
+  return { timestamp = os.time(), repo = root, branch = branch, head = head }
+end
+
+---Per-(repository, branch) tour file under the data dir, mirroring
+---revoir.nvim's store: `<hash>-<branch>.json`, so tours written on different
+---branches never overwrite or squash into each other the way a single
+---repo-root file would. A detached HEAD keys to `detached-<short head>`
+---instead of sharing one file across unrelated detached states; a plain
+---directory with no branch or HEAD keys to a bare `detached`.
+---@param root string repository root (or the working directory outside a repo)
+---@return string
+function M.store_path(root)
+  local branch = M.branch_of(root)
+  local head = M.head_of(root)
+  local segment = branch or (head and ("detached-" .. head) or "detached")
+  local safe = segment:gsub("[^%w%-_]", "_")
+  local identity = project_id(root)
+  local digest = hash(identity)
+  local filename = string.format("%s-%s.json", digest, safe)
+  local dir = vim.fn.stdpath("data") .. "/debrief"
+  return vim.fs.normalize(vim.fs.joinpath(dir, filename))
+end
+
+---Absolute path of the tour file for the repository at `cwd` (default: the
+---current directory). An explicit path option hangs off the git root when
+---there is one, so the tour is found whichever subdirectory Neovim runs
+---from; with no option the per-(repository, branch) store path applies.
+---@param cwd? string
+---@return string
+function M.default_path(cwd)
+  if configured_path then
+    local expanded = vim.fn.expand(configured_path)
+    if is_abs(expanded) then
+      return vim.fs.normalize(expanded)
+    end
+    local root = M.git_root(cwd or vim.fn.getcwd()) or cwd or vim.fn.getcwd()
+    return vim.fs.normalize(vim.fs.joinpath(root, expanded))
+  end
+  local dir = cwd or vim.fn.getcwd()
+  local root = M.git_root(dir) or dir
+  return M.store_path(root)
+end
+
+---The pre-store tour location: `.debrief.json` at the repository root (the
+---working directory outside a repo). Loading falls back to it when no stored
+---tour exists yet, so a tour written before the store still opens.
+---@param cwd? string
+---@return string
+function M.legacy_path(cwd)
+  local dir = cwd or vim.fn.getcwd()
+  local root = M.git_root(dir) or dir
+  return vim.fs.normalize(vim.fs.joinpath(root, ".debrief.json"))
+end
+
+---First present field of `names` in `step`, spelled the way agents actually
+---write it. The schema is one spelling (`file`, `line`, `why`); the aliases
+---keep a tour written from memory loadable instead of failing on `path`.
+---@param step table
+---@param names string[]
+---@return any
+local function pick(step, names)
+  for _, name in ipairs(names) do
+    if step[name] ~= nil then
+      return step[name]
+    end
+  end
+  return nil
+end
+
+---A stored meta string, or nil when absent or not text. Meta is advisory
+---(it names the state the lines refer to), so junk drops instead of
+---failing a load the steps themselves are fine.
+---@param value any
+---@return string|nil
+local function opt_string(value)
+  if type(value) == "string" and value ~= "" then
+    return value
+  end
+  return nil
+end
+
+---A line number from the tour: a number, or a numeric string an agent emitted
+---with quotes. Anything else is an error naming the step, and a value below 1
+---clamps to the top of the file.
+---@param value any
+---@param at string step label for the error message
+---@return number|nil line
+---@return string|nil err
+local function line_of(value, at)
+  if value == nil then
+    return nil
+  end
+  local n = tonumber(value)
+  if n == nil then
+    return nil, string.format("%s: line %q is not a number", at, tostring(value))
+  end
+  return math.max(1, math.floor(n))
+end
+
+---Validate one raw step and resolve its path against `root`.
+---@param raw any
+---@param i number
+---@param root string
+---@return DebriefStep|nil
+---@return string|nil err
+local function parse_step(raw, i, root)
+  local at = string.format("step %d", i)
+  if type(raw) ~= "table" then
+    return nil, at .. ": not an object"
+  end
+  local file = pick(raw, { "file", "path" })
+  if type(file) ~= "string" or file == "" then
+    return nil, at .. ": missing file"
+  end
+  local why = pick(raw, { "why", "text", "explanation", "description", "summary", "title" })
+  if type(why) ~= "string" or why:gsub("%s+", "") == "" then
+    return nil, at .. ": missing why"
+  end
+  local line, err = line_of(pick(raw, { "line", "lnum", "start_line" }), at)
+  if err then
+    return nil, err
+  end
+  local end_line, err2 = line_of(pick(raw, { "end_line", "endLine", "last_line" }), at)
+  if err2 then
+    return nil, err2
+  end
+  line = line or 1
+  if end_line and end_line < line then
+    end_line = line
+  end
+  local expanded = vim.fn.expand(file)
+  local abs_path = is_abs(expanded) and expanded or vim.fs.joinpath(root, expanded)
+  return {
+    file = file,
+    abs_path = vim.fs.normalize(abs_path),
+    line = line,
+    end_line = end_line,
+    why = why,
+  }
+end
+
+---Parse decoded tour JSON into a validated tour. Accepts the documented
+---object (`{ title, summary, steps }`) and a bare steps array. Step paths
+---resolve against `root`, which `read` takes from the stored `repo` (or an
+---explicit root) so a stored tour carries repository-relative paths even
+---though the file lives in the data dir. Stored meta (`timestamp`, `repo`,
+---`branch`, `head`/`HEAD`) is kept on the tour; absent junk stays nil.
+---@param data any decoded JSON
+---@param root string
+---@param path string absolute tour file path
+---@return DebriefTour|nil
+---@return string|nil err
+function M.parse(data, root, path)
+  local raw_steps, title, summary
+  local timestamp, repo, branch, head
+  if type(data) == "table" and data.steps ~= nil then
+    raw_steps, title, summary = data.steps, data.title, data.summary
+    local stamp = tonumber(data.timestamp)
+    timestamp = stamp and math.floor(stamp) or nil
+    repo = opt_string(data.repo)
+    branch = opt_string(data.branch)
+    head = opt_string(pick(data, { "head", "HEAD" }))
+  elseif type(data) == "table" then
+    raw_steps = data
+  else
+    return nil, "debrief is not a JSON object or array"
+  end
+  if type(raw_steps) ~= "table" or #raw_steps == 0 then
+    return nil, "debrief has no steps"
+  end
+  local steps = {}
+  for i, raw in ipairs(raw_steps) do
+    local step, err = parse_step(raw, i, root)
+    if err then
+      return nil, err
+    end
+    steps[#steps + 1] = step
+  end
+  if type(title) ~= "string" or title == "" then
+    title = "Debrief"
+  end
+  if type(summary) ~= "string" or summary == "" then
+    summary = nil
+  end
+  return {
+    title = title,
+    summary = summary,
+    steps = steps,
+    path = path,
+    root = root,
+    timestamp = timestamp,
+    repo = repo or root,
+    branch = branch,
+    head = head,
+  }
+end
+
+---Read and parse the tour at `path`. Step paths resolve against `root` when
+---given, else the tour's stored `repo`, else the tour file's directory (the
+---pre-store layout). A missing or malformed file returns an error naming
+---the path, never a partial tour.
+---@param path string
+---@param root? string directory step paths resolve against
+---@return DebriefTour|nil
+---@return string|nil err
+function M.read(path, root)
+  local abs_path = vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+  local handle = io.open(abs_path, "r")
+  if not handle then
+    return nil, string.format("no debrief at %s (ask the agent to write one with :Debrief request)", abs_path)
+  end
+  local content = handle:read("*a")
+  handle:close()
+  local ok, data = pcall(vim.fn.json_decode, content or "")
+  if not ok then
+    return nil, string.format("debrief at %s is not valid JSON: %s", abs_path, tostring(data))
+  end
+  local base = root
+  if not base and type(data) == "table" then
+    base = opt_string(data.repo)
+  end
+  if not base then
+    base = vim.fn.fnamemodify(abs_path, ":h")
+  end
+  local resolved = vim.fs.normalize(vim.fn.fnamemodify(base, ":p"))
+  return M.parse(data, resolved, abs_path)
+end
+
+return M

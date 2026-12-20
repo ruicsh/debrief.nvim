@@ -1,0 +1,86 @@
+---`:checkhealth debrief` — report the versions and pieces debrief
+---reads. Everything past Neovim itself is optional: a tour file works with
+---no git and no agent CLI, and the request prompt falls back to the clipboard.
+local M = {}
+
+local MIN_NVIM = "0.10"
+
+---Health API used to be `report_*`; keep working on both shapes.
+---@return table
+local function reporter()
+  local h = vim.health or require("health")
+  return {
+    start = h.start or h.report_start,
+    ok = h.ok or h.report_ok,
+    warn = h.warn or h.report_warn,
+    error = h.error or h.report_error,
+    info = h.info or h.report_info,
+  }
+end
+
+---@param out table
+local function nvim_check(out)
+  out.start("Neovim")
+  if vim.fn.has("nvim-" .. MIN_NVIM) == 1 then
+    out.ok("Neovim >= " .. MIN_NVIM)
+  else
+    out.error("Neovim >= " .. MIN_NVIM .. " is required", {
+      "debrief.nvim uses APIs added in " .. MIN_NVIM .. "; upgrade Neovim.",
+    })
+  end
+end
+
+---@param out table
+local function git_check(out)
+  out.start("git")
+  if vim.fn.executable("git") ~= 1 then
+    out.warn("git not found in PATH (optional)", {
+      "Without git, the default debrief store keys off the current directory instead of the repository and branch.",
+    })
+    return
+  end
+  local version = vim.fn.systemlist({ "git", "--version" })
+  if vim.v.shell_error ~= 0 or not version[1] then
+    out.warn("git found but `git --version` failed")
+    return
+  end
+  out.ok(version[1])
+end
+
+---@param out table
+local function agent_check(out)
+  out.start("agent (debrief request)")
+  local prompt_mod = require("debrief.prompt")
+  if prompt_mod.has_sink() then
+    out.ok("a custom request sink is configured; no agent CLI is required")
+    return
+  end
+  local name, err = prompt_mod.resolve_agent()
+  if err then
+    out.error(err)
+    return
+  end
+  if name then
+    local cmd = prompt_mod.agent_cmd(name)
+    if cmd and vim.fn.executable(cmd) == 1 then
+      out.ok(string.format("direct agent adapter: %s (%s)", name, cmd))
+    else
+      out.warn(string.format("agent CLI %q (%s) not found in PATH", name, cmd or "?"))
+    end
+  else
+    out.info(
+      "no supported agent CLI found (opencode, claude, codex, copilot, gemini); :Debrief request copies the prompt to the clipboard"
+    )
+  end
+end
+
+---Entry point for `:checkhealth debrief`.
+---@param out? table health reporter; tests pass a stub
+function M.check(out)
+  out = out or reporter()
+  nvim_check(out)
+  git_check(out)
+  agent_check(out)
+end
+
+return M
