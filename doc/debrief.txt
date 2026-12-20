@@ -64,7 +64,8 @@ OPTIONS                                       *debrief-options*
     opts = {
       path = nil,               -- debrief file: nil = per-(repo, branch) store
                                 -- under stdpath("data")/debrief/; a string is
-                                -- absolute or git-root-relative (~ expanded)
+                                -- absolute or git-root-relative (~ and $ENV
+                                -- expanded)
       silent = false,           -- mute info/warning messages; errors still show
       hud = {                   -- floating HUD window
         position = "top_right", -- corner: top_right|top_left|bottom_right|
@@ -85,15 +86,30 @@ OPTIONS                                       *debrief-options*
       request = {               -- custom delivery for :Debrief request;
                                 -- overrides agent when set
         sink = nil,             -- fn(prompt, done): done()/done(true) =
-                                -- delivered, done(false, err) or throwing
-                                -- = failed; may be async; done(true, nil,
-                                -- true) = tour file already written (loads
-                                -- at once)
-        base = nil,             -- ref the round is diffed against (a
-                                -- :Debrief request <base> arg wins; the
-                                -- upstream is the default)
+                                -- delivered, done(false, err), throwing, or
+                                -- returning false = failed; may be async;
+                                -- done(true, nil, true) = tour file already
+                                -- written (loads at once)
+        base = nil,             -- ref the round is diffed against (an
+                                -- explicit <base> arg wins, then this, then
+                                -- the upstream)
       },
     }
+
+Unknown keys warn by dotted name. Mistyped options warn by name and
+are ignored, falling back to the default: `hud` must be a table with
+a corner `position`, a `width` in (0, 1), and a string/table
+`border`; `agent`/`sidekick` must be tables with string `tool`/
+`model` and a positive-number `timeout`; `request` must be a table
+with a function `sink` and a git-ref-shaped `base` (ref characters,
+no leading `-`, no `..`); `silent` must be a boolean; a non-string
+`path` warns by name. The deprecated `sidekick` alias for `agent`
+still works (it warns; `agent` wins field-by-field). A failed
+delivery (sink failure, throw, or `false` return, unknown `tool`,
+its CLI missing from PATH, nonzero exit reported with the agent's
+stderr tail, or exceeding `agent.timeout`) errors with no clipboard
+fallback; with no sink, no `tool` set, and no supported CLI
+installed, the prompt goes to the clipboard instead.
 
 SUPPORTED AGENTS                              *debrief-agents*
 
@@ -112,19 +128,6 @@ Copilot         "copilot"     `--allow-all-tools`
 Gemini CLI      "gemini"      `--approval-mode=yolo`
 Pi              "pi"          `tools: read, bash, edit, write (no sandbox)`
 
-Unknown keys warn by dotted name. Mistyped options warn by name and
-are ignored, falling back to the default: `hud` must be a table with
-a corner `position`, a `width` in (0, 1), and a string/table
-`border`; `agent`/`sidekick` must be tables with string `tool`/
-`model` and a positive-number `timeout`; `request.sink` must be a
-function; `silent` must be a boolean; a non-string `path` warns by
-name. A failed delivery (sink failure or throw, unknown `tool`, its
-CLI missing from PATH, nonzero exit — reported with the agent's
-stderr tail — or exceeding `agent.timeout`) errors with no clipboard
-fallback; with no sink,
-no `tool` set, and no supported CLI installed, the prompt goes to
-the clipboard instead.
-
 COMMANDS                                      *debrief-commands*
 
 :Debrief [open]      Open the HUD at the current step and focus it;
@@ -135,13 +138,15 @@ COMMANDS                                      *debrief-commands*
                      pending request.
 :Debrief load [path] Load a debrief, jump to step 1, watch for rewrites.
                      Explicit paths resolve from the current
-                     directory (`~` expanded); the default is this
-                     branch's store file, falling back to a legacy
-                     `.debrief.json` at the git root.
+                     directory (`~` expanded); the default is the
+                     configured path, else this branch's store file,
+                     falling back to a legacy `.debrief.json` at the
+                     git root.
 :Debrief next/prev   Next / previous step (wraps); a count prefix or
-                     `:Debrief next 3` walks that many steps.
-                     :Debrief first/last jump to the ends. With no
-                     debrief, warn and do nothing.
+                     `:Debrief next 3` walks that many steps; with
+                     no debrief loaded, warns and does nothing.
+:Debrief first/last  First / last step; with no debrief loaded,
+                     warns and does nothing.
 :Debrief request [base]
                      Ask the agent for a debrief diffed against
                      `base` (default: configured, else upstream)
@@ -202,8 +207,9 @@ three lines).
 HEAD; `HEAD` alias accepted), and `base` (the ref the round was
 diffed against) name the state the lines refer to and are kept on
 the debrief object. A step
-`kind` of "deleted" (aliases: other removal spellings,
-`status`) marks a removed file: never reported missing, and
+`kind` of "deleted" (aliases: `type`/`status`/`action`, other
+removal spellings, or `"deleted": true`) marks a removed file:
+never reported missing, and
 walking to it lands nowhere but counts visited; the HUD flags
 it with a `[deleted]` tag. Pair debrief with your own git-diff
 plugin for in-buffer before/after if you want it.
@@ -228,21 +234,23 @@ current step.
 
 HIGHLIGHT GROUPS                               *debrief-highlights*
 
-Group             Where                   Default
-----------------  ----------------------  ------------------------------
-`DebriefLine`     Current step's lines    Background-only from `Visual`;
-                  in the code             syntax foregrounds preserved
-`DebriefCurrent`  Current step's block    Same spec as `DebriefLine`
-                  in the HUD
-`DebriefHudCursor`                        `DebriefCurrent` colours (unset
-                  Cursor while the HUD    sides from `Normal`), so the
-                  is focused              cursor merges into the row
-`DebriefTitle`    HUD window title        Links to `Function`
-`DebriefTitleDim` HUD window title        Links to `Comment`
-                  while unfocused
-`DebriefVisited`  Visited steps in HUD    Links to `Comment`
-`DebriefWhy`      Current step's `why`    Links to `Comment`
-                  shown inline in code
+Group               Where                  Default
+------------------- ---------------------- ------------------------------
+`DebriefLine`       Current step's lines   Background-only from `Visual`;
+                    in the code            syntax foregrounds preserved
+`DebriefCurrent`    Current step's block   Same spec as `DebriefLine`
+                    in the HUD
+`DebriefHudCursor`  Cursor while the HUD   `DebriefCurrent` colours
+                    is focused             (unset sides from `Normal`),
+                                           so the cursor merges into the
+                                           highlighted row
+`DebriefTitle`      HUD window title       Links to `Function`
+`DebriefTitleDim`   HUD window title while Links to `Comment`
+                    unfocused
+`DebriefVisited`    Visited steps in HUD   Links to `Comment`
+`DebriefWhy`        Current step's `why`,  Links to `Comment`
+                    shown inline in the
+                    code
 
 The other groups use `default = true` and re-derive on
 |ColorScheme|, so define any of them yourself (before `setup()`)
@@ -257,9 +265,10 @@ REQUIREMENTS                                *debrief-requirements*
 Neovim >= 0.12. git is optional: without it, the default store keys
 off the current directory and relative explicit paths resolve
 against it. For `:Debrief request`, one
-agent CLI is enough (`opencode`, `claude`, `codex`, `copilot`, `gemini`,
-or `pi`, run headless), or a custom `request.sink`; with neither,
-the prompt goes to the clipboard.
+agent CLI is enough (`opencode`, `claude`, `codex`, `copilot`,
+`gemini`, or `pi`, run headless), or a custom `request.sink`; with
+no sink, no `agent.tool` set, and no supported CLI installed, the
+prompt goes to the clipboard instead.
 
 LUA API                                          *debrief-api*
 
