@@ -85,6 +85,27 @@ local function main()
   eq(junk_meta.timestamp, nil, "parse drops a non-numeric timestamp")
   eq(junk_meta.repo, root, "parse repo defaults to the resolution root")
 
+  -- parse: a deleted step keeps its kind (every removal spelling), is
+  -- never missing, and a literal % in a path is not expanded.
+  local deleted_tour = assert(tour_mod.parse({
+    steps = {
+      { file = "gone.ts", line = 1, why = "Removed.", kind = "deleted" },
+      { file = "alsogone.ts", line = 1, why = "Also removed.", status = "removed" },
+    },
+  }, root, root .. "/.debrief.json"))
+  eq(assert(deleted_tour.steps[1]).kind, "deleted", "parse keeps deleted kind")
+  eq(assert(deleted_tour.steps[2]).kind, "deleted", "parse normalizes removed status to deleted")
+  local _, deleted_missing = tour_mod.missing_steps(deleted_tour)
+  eq(deleted_missing, 0, "deleted steps are never missing")
+  local literal_tour = assert(tour_mod.parse({
+    steps = { { file = "~/x/%s.ts", line = 1, why = "Literal percent." } },
+  }, root, root .. "/.debrief.json"))
+  eq(
+    assert(literal_tour.steps[1]).abs_path,
+    vim.fs.normalize(vim.fn.expand("~") .. "/x/%s.ts"),
+    "step path expands only leading ~"
+  )
+
   -- parse: malformed tours fail with the step named, never a partial tour.
   local bad, bad_err = tour_mod.parse({ steps = { { line = 1, why = "x" } } }, root, "/t.json")
   eq(bad, nil, "parse missing file rejected")
@@ -189,6 +210,14 @@ local function main()
     end
   end
   eq(marked_missing, true, "hud marks a missing step with !")
+  local deleted_lines = hud._lines(deleted_tour, 40)
+  local marked_deleted = false
+  for _, line in ipairs(deleted_lines) do
+    if line:find("1. gone.ts:1", 1, true) then
+      marked_deleted = line:sub(1, 1) == "-"
+    end
+  end
+  eq(marked_deleted, true, "hud marks a deleted step with -")
   local missing_set, missing_count = tour_mod.missing_steps(parsed)
   eq(missing_count, 2, "missing check counts files that do not exist")
   eq(missing_set[1], true, "missing check names the missing step index")
@@ -215,6 +244,8 @@ local function main()
   local pending_second = table.concat(hud._pending_lines(60, 2), "\n")
   contains(pending_first, "waiting for the agent", "pending lines name the wait")
   eq(pending_first == pending_second, false, "pending spinner frame changes the glyph")
+  local labelled_pending = table.concat(hud._pending_lines(60, 1, "opencode (--auto)"), "\n")
+  contains(labelled_pending, "opencode (--auto)", "pending lines name the delivery label")
 
   -- store path (no path option set yet): one file per (repository, branch)
   -- in the data dir, revoir-style: <hash>-<sanitized branch>.json, detached
@@ -311,6 +342,33 @@ local function main()
   contains(text, '"repo": "/repo"', "prompt stamps the repo")
   contains(text, '"branch": null', "prompt renders a missing branch as null")
   contains(text, '"head": null', "prompt renders a missing head as null")
+
+  -- prompt: an explicit base stamps the schema and names the diff range;
+  -- an option-injection-shaped base drops to null and never reaches the text.
+  local base_repo = vim.fn.tempname()
+  vim.fn.mkdir(base_repo, "p")
+  run_git({ "git", "init", "-q", "-b", "main", base_repo })
+  run_git({
+    "git",
+    "-C",
+    base_repo,
+    "-c",
+    "user.email=t@example.com",
+    "-c",
+    "user.name=t",
+    "commit",
+    "-q",
+    "--allow-empty",
+    "-m",
+    "init",
+  })
+  local based_text = prompt_mod.build(base_repo .. "/.debrief.json", base_repo, "main")
+  contains(based_text, '"base": "main"', "prompt stamps the explicit base")
+  contains(based_text, "git diff main...HEAD", "prompt inspects the diff against the base")
+  local invalid_base_text = prompt_mod.build(base_repo .. "/.debrief.json", base_repo, "--upload-pack=touch")
+  contains(invalid_base_text, '"base": null', "option-shaped base is dropped")
+  eq(invalid_base_text:find("--upload-pack", 1, true), nil, "invalid base never reaches the prompt")
+  vim.fn.delete(base_repo, "rf")
 
   -- deliver: a direct agent session is a plain subprocess — a fake
   -- `opencode` on PATH stands in for the real CLI (stdin prompt, then exit).
@@ -570,6 +628,8 @@ local function main()
   vim.notify = orig_notify
   contains(warnings[1] or "", "sidekick is deprecated", "sidekick option warns as deprecated")
   eq(prompt_mod.resolve_agent(), "claude", "deprecated sidekick option still names the adapter")
+  eq(prompt_mod.agent_scope("nosuchagent"), nil, "unknown agent has no permission scope")
+  contains(prompt_mod.agent_scope("copilot") or "", "--allow-all-tools", "copilot scope names the grant")
 
   -- a non-string path warns and keeps the previously configured path.
   local before_path = tour_mod.default_path()
@@ -601,6 +661,20 @@ local function main()
   contains(all_warnings, "agent must be a table", "string agent warns as a table")
   contains(all_warnings, "hud.position", "bad hud position warns by name")
   contains(all_warnings, "hud.width", "bad hud width warns by name")
+
+  -- setup validates a copy: the caller's opts table is never mutated.
+  local caller_opts = { hud = { width = 2 }, agent = { tool = 123 }, request = { base = "--evil" } }
+  warnings = {}
+  vim.notify = function(msg)
+    table.insert(warnings, msg)
+  end
+  ---@diagnostic disable-next-line: param-type-mismatch
+  require("debrief").setup(caller_opts)
+  vim.notify = orig_notify
+  eq(caller_opts.hud.width, 2, "setup does not mutate caller hud opts")
+  eq(caller_opts.agent.tool, 123, "setup does not mutate caller agent opts")
+  eq(caller_opts.request.base, "--evil", "setup does not mutate caller request opts")
+  contains(table.concat(warnings, "\n"), "request.base", "option-shaped request.base warns by name")
 
   local sent
   require("debrief").setup({
@@ -747,6 +821,14 @@ local function main()
   ar.prev()
   eq(ar.current(), 2, "prev wraps to the last step")
 
+  ar.next(2)
+  eq(ar.current(), 2, "next(2) wraps a full two-step tour back to itself")
+  hud.goto_index(1)
+  ar._command({ "next", "2" })
+  eq(ar.current(), 1, ":Debrief next 2 walks two steps")
+  ar._command({ "prev", "2" })
+  eq(ar.current(), 1, ":Debrief prev 2 walks back two steps")
+
   -- out-of-range agent line numbers clamp instead of throwing on the extmark.
   vim.fn.writefile({
     vim.fn.json_encode({
@@ -799,11 +881,12 @@ local function main()
   local function pending_visible()
     for _, win in ipairs(vim.api.nvim_list_wins()) do
       if vim.api.nvim_win_get_config(win).relative ~= "" then
+        -- Wrapped lines join back together: the label can push the phrase
+        -- across a wrap boundary.
         local pending_lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
-        for _, line in ipairs(pending_lines) do
-          if line:find("waiting for the agent", 1, true) then
-            return true
-          end
+        local joined = table.concat(pending_lines, " "):gsub("%s+", " ")
+        if joined:find("waiting for the agent", 1, true) then
+          return true
         end
       end
     end
@@ -867,7 +950,8 @@ local function main()
   local function spinner_line()
     for _, win in ipairs(vim.api.nvim_list_wins()) do
       if vim.api.nvim_win_get_config(win).relative ~= "" then
-        local hud_text = table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false), "\n")
+        local hud_text =
+          table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false), " "):gsub("%s+", " ")
         if hud_text:find("waiting for the agent", 1, true) then
           return hud_text
         end
@@ -1340,6 +1424,29 @@ local function main()
     end
   end
   eq(gone_dimmed, false, "a step that never opened is not marked visited")
+
+  -- stale refresh: switching the repo to the tour's branch clears the
+  -- badge without reloading the tour file (the BufEnter/FocusGained path).
+  local stale_before = hud.refresh_status()
+  contains(stale_before.stale or "", "branch changed", "refresh_status reports the live stale reason")
+  vim.fn.system({ "git", "-C", stale_dir, "symbolic-ref", "HEAD", "refs/heads/other-branch" })
+  eq(vim.v.shell_error, 0, "stale fixture branch switch succeeds")
+  local stale_after = hud.refresh_status()
+  eq(stale_after.stale, nil, "refresh_status clears stale after the branch matches")
+  eq(stale_after.missing_count, 1, "refresh_status still reports the missing file")
+
+  -- deleted steps: set/goto succeed without opening the gone file.
+  local del_tour = assert(tour_mod.parse({
+    title = "Del",
+    steps = {
+      { file = "gone.ts", line = 1, why = "Removed file.", kind = "deleted" },
+      { file = "a.ts", line = 1, why = "Still here." },
+    },
+  }, stale_dir, stale_dir .. "/del.json"))
+  local del_status = hud.set_tour(del_tour)
+  eq(del_status.missing_count, 0, "set_tour never reports a deleted step missing")
+  eq(hud.goto_index(1), true, "goto a deleted step succeeds")
+  eq(hud.goto_index(2), true, "goto past a deleted step lands on the live file")
   ar._command({ "close" })
   vim.fn.delete(stale_dir, "rf")
 

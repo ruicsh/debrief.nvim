@@ -12,6 +12,7 @@ local tour_mod = require("debrief.tour")
 ---@field cmd string[]
 ---@field stdin boolean
 ---@field model_flag string
+---@field scope string permission scope, named in the pending HUD and health
 
 ---Built-in direct adapters, keyed by the `agent.tool` name. Each runs a
 ---fresh headless session of that CLI in the repository root — no terminal,
@@ -24,26 +25,31 @@ local adapters = {
     cmd = { "claude", "-p", "{model}", "--allowedTools", "Bash(git *),Read,Write,Edit", "{prompt}" },
     stdin = false,
     model_flag = "--model",
+    scope = "tools: git, Read, Write, Edit",
   },
   codex = {
     cmd = { "codex", "exec", "{model}", "--sandbox", "workspace-write", "--skip-git-repo-check", "-" },
     stdin = true,
     model_flag = "--model",
+    scope = "sandbox workspace-write",
   },
   copilot = {
     cmd = { "copilot", "-p", "{prompt}", "{model}", "--allow-all-tools", "--no-ask-user" },
     stdin = false,
     model_flag = "--model",
+    scope = "--allow-all-tools",
   },
   gemini = {
     cmd = { "gemini", "-p", "{prompt}", "{model}", "--approval-mode=yolo", "--skip-trust" },
     stdin = false,
     model_flag = "--model",
+    scope = "--approval-mode=yolo",
   },
   opencode = {
     cmd = { "opencode", "run", "{model}", "--auto" },
     stdin = true,
     model_flag = "--model",
+    scope = "--auto",
   },
 }
 
@@ -57,6 +63,8 @@ local adapter_order = { "opencode", "claude", "codex", "copilot", "gemini" }
 ---  nil uses the CLI's configured default model
 ---@field timeout? number seconds a direct agent may run before it is timed
 ---  out and killed; nil uses the default
+---@field base? string ref the round is diffed against (explicit request arg
+---  wins, then this, then the upstream); nil with none resolvable
 ---@field sink? fun(text: string, done: fun(ok?: boolean, err?: string, completed?: boolean)): boolean|nil receives
 ---  the prompt instead of a direct agent; call `done` once it is delivered, with
 ---  `completed = true` as the third argument when the agent already wrote the
@@ -128,19 +136,55 @@ function M.agent_cmd(name)
   return nil
 end
 
----Changed files in `root`, one `git status --porcelain` line each, capped so
----a huge refactor does not make the prompt itself huge. Empty outside a
----repository or on a clean tree; the agent still runs its own git commands.
+---Permission scope an adapter runs with, so a request never silently picks
+---the widest-granting CLI: named in the pending HUD and `:checkhealth`.
+---@param name string
+---@return string|nil
+function M.agent_scope(name)
+  local adapter = rawget(adapters, name)
+  if adapter then
+    return adapter.scope
+  end
+  return nil
+end
+
+---Whether `v` is shaped like a git ref usable as a diff base: ref
+---characters only, no leading `-` (option injection into the git argv),
+---no `..` (range syntax, and invalid in refnames anyway). Resolution
+---additionally verifies the ref names a commit in the repository.
+---@param v any
+---@return boolean
+function M.is_valid_base_shape(v)
+  return type(v) == "string"
+    and v ~= ""
+    and v:sub(1, 1) ~= "-"
+    and v:find("%.%.") == nil
+    and v:match("^[%w%./_@~^%-{}]+$") ~= nil
+end
+
+---`git -C root` argv output lines, or nil on any failure (no git, not a
+---repository, bad ref). Output is data for the prompt, never shell input.
 ---@param root string
----@return string[]
-local function changed_files(root)
+---@param args string[]
+---@return string[]|nil
+local function git_lines(root, args)
   if vim.fn.executable("git") ~= 1 then
-    return {}
+    return nil
   end
-  local out = vim.fn.systemlist({ "git", "-C", root, "status", "--porcelain" })
+  local argv = { "git", "-C", root }
+  vim.list_extend(argv, args)
+  local out = vim.fn.systemlist(argv)
   if vim.v.shell_error ~= 0 then
-    return {}
+    return nil
   end
+  return out
+end
+
+---Lines capped at 50, with the overflow named, so a huge refactor does not
+---make the prompt itself huge.
+---@param out string[]
+---@return string[]
+local function cap_lines(out)
   local lines = {}
   for i, text_line in ipairs(out) do
     if i > 50 then
@@ -152,36 +196,103 @@ local function changed_files(root)
   return lines
 end
 
+---Changed files in `root`, one `git status --porcelain` line each, capped.
+---Empty outside a repository or on a clean tree; the agent still runs its
+---own git commands.
+---@param root string
+---@return string[]
+local function changed_files(root)
+  local out = git_lines(root, { "status", "--porcelain" })
+  return out and cap_lines(out) or {}
+end
+
+---Files changed vs `base` (`git diff --name-only base...HEAD`), capped;
+---this is what names a committed round, where status alone is clean.
+---@param root string
+---@param base string
+---@return string[]
+local function changed_vs_base(root, base)
+  local out = git_lines(root, { "diff", "--name-only", base .. "...HEAD" })
+  return out and cap_lines(out) or {}
+end
+
+---Whether `ref` is shaped like a ref and names a commit in `root`.
+---@param root string
+---@param ref any
+---@return boolean
+local function verify_ref(root, ref)
+  if not M.is_valid_base_shape(ref) then
+    return false
+  end
+  return git_lines(root, { "rev-parse", "--verify", "--quiet", ref .. "^{commit}" }) ~= nil
+end
+
+---Effective diff base for a request in `root`: the explicit arg, else the
+---configured `request.base`, else the upstream ref; nil when none resolves
+---(an explicit but unverifiable base drops to nil rather than failing the
+---whole request — the prompt still tells the agent to inspect status/diff).
+---@param root string
+---@param explicit? string
+---@return string|nil
+function M.resolve_base(root, explicit)
+  local base = explicit or opts.base
+  if base ~= nil then
+    if verify_ref(root, base) then
+      return base
+    end
+    return nil
+  end
+  local out = git_lines(root, { "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}" })
+  local upstream = out and out[1]
+  if upstream and upstream ~= "" and verify_ref(root, upstream) then
+    return upstream
+  end
+  return nil
+end
+
 ---The prompt that asks the agent for a tour at `path`: where to write it, the
 ---JSON shape, and the ordering and accuracy rules that make it a walkthrough
 ---instead of another alphabetical diff listing. The changed-file list is
 ---baked in when git can name it, so the agent starts from the right set.
 ---@param path string absolute tour file path
 ---@param root string repository root the tour steps are relative to
+---@param base? string explicit diff base (wins over the configured one)
 ---@return string
-function M.build(path, root)
-  local meta = tour_mod.meta(root)
+function M.build(path, root, base)
+  local base_ref = M.resolve_base(root, base)
+  local meta = tour_mod.meta(root, base_ref)
+  local inspect_line =
+    "Inspect the changes yourself (git status, git diff, and the current files), then write this JSON:"
+  if base_ref then
+    inspect_line = "Inspect the changes yourself (git diff "
+      .. base_ref
+      .. "...HEAD, git status, and the current files), then write this JSON:"
+  end
+  local meta_rule = "- Copy the meta fields (timestamp, repo, branch, head"
+    .. (base_ref and ", base" or "")
+    .. ") into the tour exactly as shown above; they name the state the line numbers refer to."
   local lines = {
     "A coding round just finished. Write a guided walkthrough tour of it to "
       .. path
       .. " so a human can read the changes in logical order.",
     "",
-    "Inspect the changes yourself (git status, git diff, and the current files), then write this JSON:",
+    inspect_line,
     "",
     "{",
     '  "timestamp": ' .. vim.fn.json_encode(meta.timestamp) .. ",",
     '  "repo": ' .. vim.fn.json_encode(meta.repo) .. ",",
     '  "branch": ' .. vim.fn.json_encode(meta.branch) .. ",",
     '  "head": ' .. vim.fn.json_encode(meta.head) .. ",",
+    '  "base": ' .. vim.fn.json_encode(meta.base) .. ",",
     '  "title": "short name for this round",',
     '  "summary": "one or two sentences on the whole round",',
     '  "steps": [',
-    '    { "file": "path/relative/to/the/repository/root", "line": 42, "end_line": 57, "why": "one sentence: what changed here and why" }',
+    '    { "file": "path/relative/to/the/repository/root", "kind": "core", "line": 42, "end_line": 57, "why": "one sentence: what changed here and why" }',
     "  ]",
     "}",
     "",
     "Rules:",
-    "- Copy timestamp, repo, branch, and head into the tour exactly as shown above; they name the state the line numbers refer to.",
+    meta_rule,
     "- Step file paths resolve relative to the repository root ("
       .. root
       .. "); write them relative to that root, not the tour file's directory.",
@@ -190,6 +301,7 @@ function M.build(path, root)
     "- Every line/end_line must point at the current code. Open each file at the lines you claim; never copy line numbers from a diff hunk header unchecked.",
     "- why is one sentence on the reason for the change, not a restatement of the code.",
     "- Cover every file you changed. No waypoints for unchanged code.",
+    '- kind labels the step role ("entry", "core", "support", "test", "config", "docs"); for a file you deleted or renamed away use "kind": "deleted" with its old path instead of skipping it.',
     "- Write only the JSON to the file, then reply with a one-line summary of the round.",
   }
   local changed = changed_files(root)
@@ -197,6 +309,14 @@ function M.build(path, root)
     table.insert(lines, "")
     table.insert(lines, "Changed files right now (git status --porcelain):")
     vim.list_extend(lines, changed)
+  end
+  if base_ref then
+    local vs_base = changed_vs_base(root, base_ref)
+    if #vs_base > 0 then
+      table.insert(lines, "")
+      table.insert(lines, "Changed files vs " .. base_ref .. " (git diff --name-only " .. base_ref .. "...HEAD):")
+      vim.list_extend(lines, vs_base)
+    end
   end
   return table.concat(lines, "\n")
 end
@@ -406,8 +526,9 @@ end
 ---@param root string repository root the tour steps are relative to
 ---@param on_requested fun(path: string, root: string, completed: boolean)
 ---@param on_failed? fun(err: string)
-function M.request(path, root, on_requested, on_failed)
-  local text = M.build(path, root)
+---@param base? string explicit diff base for this request
+function M.request(path, root, on_requested, on_failed, base)
+  local text = M.build(path, root, base)
   M.deliver(text, function(ok, err, completed)
     if not ok then
       -- A cancel is the user taking the request back, not a failure.

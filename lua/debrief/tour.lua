@@ -5,6 +5,7 @@ local M = {}
 ---@field abs_path string absolute path the HUD jumps to
 ---@field line number first line to visit, >= 1
 ---@field end_line? number last line of the changed block; nil for a single line
+---@field kind? string step role as written ("deleted" for a removed file), nil when absent
 ---@field why string one sentence on what changed here and why it exists
 
 ---A tour: steps in the order the agent wants them read.
@@ -18,6 +19,7 @@ local M = {}
 ---@field repo string repository root the tour describes (the stored `repo`, else `root`)
 ---@field branch? string branch the tour was written on; nil when detached
 ---@field head? string short HEAD the tour was written against
+---@field base? string ref the round was diffed against, when the request named one
 
 ---@type string|nil nil keeps the per-(repository, branch) store path (see store_path)
 local configured_path
@@ -32,6 +34,23 @@ local function is_abs(path)
   local drive = path:match("^%a:[/\\]") ~= nil
   local unc = path:sub(1, 2) == "\\\\"
   return rooted or drive or unc
+end
+
+---Expand a leading `~` (alone or before a separator) to the home directory;
+---the rest of the path stays literal. Step and configured paths are written
+---by agents, so `vim.fn.expand` would also expand `%`, `#`, wildcards and
+---env syntax in what should be a plain path.
+---@param path string
+---@return string
+local function expand_home(path)
+  if path == "~" then
+    return vim.fn.expand("~")
+  end
+  local sep = path:sub(2, 2)
+  if path:sub(1, 1) == "~" and (sep == "/" or sep == "\\") then
+    return vim.fn.expand("~") .. path:sub(2)
+  end
+  return path
 end
 
 ---Record the tour file location option: absolute, or relative to the git root.
@@ -57,6 +76,124 @@ local function git_line(args)
   return out[1]
 end
 
+-- Successful lookups only: a repository's root and first commit never move,
+-- so caching them is safe. Branch/HEAD are cached under a key made of the
+-- `.git/HEAD` and ref-file stats below, so a checkout or commit in another
+-- terminal invalidates instead of serving the old values forever.
+---@type table<string, string|nil>
+local root_cache = {}
+---@type table<string, string|nil>
+local id_cache = {}
+---@type { root: string|nil, key: string|nil, branch: string|nil, head: string|nil }
+local ref_cache = { root = nil, key = nil, branch = nil, head = nil }
+
+---Stat fingerprint of `path`, or "" when it cannot be stated.
+---@param path string
+---@return string
+local function stat_key(path)
+  local stat = vim.uv.fs_stat(path)
+  if not stat then
+    return ""
+  end
+  local mtime = stat.mtime or {}
+  return table.concat(
+    { tostring(stat.ino or ""), tostring(mtime.sec or ""), tostring(mtime.nsec or ""), tostring(stat.size or "") },
+    ":"
+  )
+end
+
+---First line of `path`, trimmed, or nil when unreadable or empty.
+---@param path string
+---@return string|nil
+local function first_line(path)
+  local handle = io.open(path, "r")
+  if not handle then
+    return nil
+  end
+  local line = handle:read("*l")
+  handle:close()
+  if not line or line == "" then
+    return nil
+  end
+  return line
+end
+
+---Directory holding `root`'s HEAD file, following a `.git` file (worktrees
+---link to `<main>/.git/worktrees/<name>`), or nil when `root` is no repo root.
+---@param root string
+---@return string|nil
+local function git_dir_of(root)
+  local dotgit = vim.fs.joinpath(root, ".git")
+  local stat = vim.uv.fs_stat(dotgit)
+  if not stat then
+    return nil
+  end
+  if stat.type == "directory" then
+    return dotgit
+  end
+  local line = first_line(dotgit)
+  local target = line and line:match("^gitdir:%s*(.+)$")
+  if not target then
+    return nil
+  end
+  if is_abs(target) then
+    return target
+  end
+  return vim.fs.normalize(vim.fs.joinpath(root, target))
+end
+
+---Fingerprint of the state branch/HEAD answers depend on: HEAD file stat,
+---plus the ref it names (in the common dir for worktrees) and packed-refs.
+---Nil when no git dir can be located, in which case callers skip the cache.
+---@param root string
+---@return string|nil
+local function ref_state_key(root)
+  local git_dir = git_dir_of(root)
+  if not git_dir then
+    return nil
+  end
+  local head_path = vim.fs.joinpath(git_dir, "HEAD")
+  local head = first_line(head_path)
+  if not head then
+    return nil
+  end
+  local common = git_dir
+  local commondir = first_line(vim.fs.joinpath(git_dir, "commondir"))
+  if commondir then
+    common = vim.fs.normalize(vim.fs.joinpath(git_dir, commondir))
+  end
+  local parts = { stat_key(head_path), head }
+  local ref = head:match("^ref:%s*(.+)$")
+  if ref then
+    table.insert(parts, stat_key(vim.fs.joinpath(common, ref)))
+  end
+  table.insert(parts, stat_key(vim.fs.joinpath(common, "packed-refs")))
+  return table.concat(parts, "\31")
+end
+
+---Branch and short HEAD of `root` in one cache-aware lookup. Branch is
+---symbolic-ref (not rev-parse --abbrev-ref) so an unborn branch of a
+---commit-less repository names itself instead of failing like a detached
+---HEAD does.
+---@param root string
+---@return string|nil branch
+---@return string|nil head
+local function ref_state(root)
+  if vim.fn.executable("git") ~= 1 then
+    return nil, nil
+  end
+  local key = ref_state_key(root)
+  if key and ref_cache.root == root and ref_cache.key == key then
+    return ref_cache.branch, ref_cache.head
+  end
+  local branch = git_line({ "git", "-C", root, "symbolic-ref", "--quiet", "--short", "HEAD" })
+  local head = git_line({ "git", "-C", root, "rev-parse", "--short", "HEAD" })
+  if key then
+    ref_cache = { root = root, key = key, branch = branch, head = head }
+  end
+  return branch, head
+end
+
 ---Git root at or above `dir`, or nil outside a repository or without git.
 ---@param dir string
 ---@return string|nil
@@ -64,32 +201,48 @@ function M.git_root(dir)
   if vim.fn.executable("git") ~= 1 then
     return nil
   end
-  return git_line({ "git", "-C", dir, "rev-parse", "--show-toplevel" })
+  local cached = root_cache[dir]
+  if cached then
+    return cached
+  end
+  local root = git_line({ "git", "-C", dir, "rev-parse", "--show-toplevel" })
+  if root then
+    root_cache[dir] = root
+  end
+  return root
 end
 
----Branch `root` is on, or nil when detached or git cannot answer. symbolic-ref
----(not rev-parse --abbrev-ref) so an unborn branch of a commit-less repository
----names itself instead of failing like a detached HEAD does.
+---Branch `root` is on, or nil when detached or git cannot answer.
 ---@param root string
 ---@return string|nil
 function M.branch_of(root)
-  return git_line({ "git", "-C", root, "symbolic-ref", "--quiet", "--short", "HEAD" })
+  local branch = ref_state(root)
+  return branch
 end
 
 ---Short HEAD of `root`, or nil outside a repository (or before any commit).
 ---@param root string
 ---@return string|nil
 function M.head_of(root)
-  return git_line({ "git", "-C", root, "rev-parse", "--short", "HEAD" })
+  local _, head = ref_state(root)
+  return head
 end
 
 ---Identity surviving a clone or a move: the first commit of `root`. A
 ---repository with no commit yet falls back to its path until the first
----commit lands, mirroring revoir.nvim's store keying.
+---commit lands (the fallback is not cached), mirroring revoir.nvim's store
+---keying.
 ---@param root string
 ---@return string
 local function project_id(root)
+  local cached = id_cache[root]
+  if cached then
+    return cached
+  end
   local id = git_line({ "git", "-C", root, "rev-list", "--max-parents=0", "HEAD" })
+  if id then
+    id_cache[root] = id
+  end
   return id or root
 end
 
@@ -105,11 +258,12 @@ end
 ---State a tour written for `root` now names: when, which repository, branch,
 ---and short HEAD. The request prompt stamps these into the tour file.
 ---@param root string
----@return { timestamp: number, repo: string, branch: string|nil, head: string|nil }
-function M.meta(root)
+---@param base? string ref the round is diffed against, when resolved
+---@return { timestamp: number, repo: string, branch: string|nil, head: string|nil, base: string|nil }
+function M.meta(root, base)
   local branch = M.branch_of(root)
   local head = M.head_of(root)
-  return { timestamp = os.time(), repo = root, branch = branch, head = head }
+  return { timestamp = os.time(), repo = root, branch = branch, head = head, base = base }
 end
 
 ---Why `t` no longer describes `t.root`, or nil when it still does. A tour
@@ -136,14 +290,15 @@ function M.stale_reason(t)
 end
 
 ---Step indices whose files no longer exist, so a load can say so up front
----instead of warning one jump at a time.
+---instead of warning one jump at a time. A `deleted` step names a file the
+---round removed on purpose: absent is its expected state, never missing.
 ---@param t DebriefTour
 ---@return table<number, boolean> missing 1-based step indices
 ---@return integer count
 function M.missing_steps(t)
   local missing, count = {}, 0
   for i, step in ipairs(t.steps) do
-    if vim.fn.filereadable(step.abs_path) == 0 then
+    if step.kind ~= "deleted" and vim.fn.filereadable(step.abs_path) == 0 then
       missing[i] = true
       count = count + 1
     end
@@ -179,7 +334,10 @@ end
 ---@return string
 function M.default_path(cwd)
   if configured_path then
-    local expanded = vim.fn.expand(configured_path)
+    -- The user's own config: expand leading `~` and $ENV vars, nothing else.
+    local expanded = expand_home(configured_path):gsub("%$([%w_]+)", function(name)
+      return os.getenv(name) or ("$" .. name)
+    end)
     if is_abs(expanded) then
       return vim.fs.normalize(expanded)
     end
@@ -247,6 +405,29 @@ local function line_of(value, at)
   return math.max(1, math.floor(n))
 end
 
+---Step role from `kind`/`type`/`status`, or a boolean `deleted`, normalized:
+---every spelling of removal collapses to "deleted"; any other non-blank
+---string is kept lowercased; anything else is nil.
+---@param raw table
+---@return string|nil
+local function kind_of(raw)
+  if raw.deleted == true then
+    return "deleted"
+  end
+  local value = pick(raw, { "kind", "type", "status", "action" })
+  if type(value) ~= "string" then
+    return nil
+  end
+  local kind = value:lower():gsub("^%s+", ""):gsub("%s+$", "")
+  if kind == "" then
+    return nil
+  end
+  if kind == "delete" or kind == "removed" or kind == "removal" then
+    return "deleted"
+  end
+  return kind
+end
+
 ---Validate one raw step and resolve its path against `root`.
 ---@param raw any
 ---@param i number
@@ -278,13 +459,14 @@ local function parse_step(raw, i, root)
   if end_line and end_line < line then
     end_line = line
   end
-  local expanded = vim.fn.expand(file)
+  local expanded = expand_home(file)
   local abs_path = is_abs(expanded) and expanded or vim.fs.joinpath(root, expanded)
   return {
     file = file,
     abs_path = vim.fs.normalize(abs_path),
     line = line,
     end_line = end_line,
+    kind = kind_of(raw),
     why = why,
   }
 end
@@ -302,7 +484,7 @@ end
 ---@return string|nil err
 function M.parse(data, root, path)
   local raw_steps, title, summary
-  local timestamp, repo, branch, head
+  local timestamp, repo, branch, head, base
   if type(data) == "table" and data.steps ~= nil then
     raw_steps, title, summary = data.steps, data.title, data.summary
     local stamp = tonumber(data.timestamp)
@@ -310,6 +492,7 @@ function M.parse(data, root, path)
     repo = opt_string(data.repo)
     branch = opt_string(data.branch)
     head = opt_string(pick(data, { "head", "HEAD" }))
+    base = opt_string(data.base)
   elseif type(data) == "table" then
     raw_steps = data
   else
@@ -342,6 +525,7 @@ function M.parse(data, root, path)
     repo = repo or root,
     branch = branch,
     head = head,
+    base = base,
   }
 end
 

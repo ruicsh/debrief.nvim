@@ -3,6 +3,7 @@ local M = {}
 local notify = require("debrief.notify").notify
 local tour_mod = require("debrief.tour")
 local render = require("debrief.render")
+local cursor = require("debrief.cursor")
 
 -- Test-facing aliases: layout lives in debrief.render; the suite has
 -- always reached these through the hud module.
@@ -58,6 +59,14 @@ local win
 local buf
 ---@type number|nil
 local code_win
+---Buffer carrying the current step's line highlight (and why box); the only
+---buffer jump/hide/open ever need to clear, instead of every loaded buffer.
+---@type number|nil
+local highlighted_buf
+---Delivery label named in the pending HUD (agent + scope, or "custom
+---sink"); nil while not pending or when delivery is the clipboard.
+---@type string|nil
+local pending_label
 
 local hud_ns = vim.api.nvim_create_namespace("debrief.hud")
 local line_ns = vim.api.nvim_create_namespace("debrief.line")
@@ -66,83 +75,21 @@ local line_ns = vim.api.nvim_create_namespace("debrief.line")
 ---step highlight in `line_ns`.
 local why_ns = vim.api.nvim_create_namespace("debrief.why")
 
--- `guicursor` saved while the HUD is focused, and the value applied in its
--- place; both nil while the HUD is unfocused. `guicursor` is global-only, so
--- the HUD cursor can only be recoloured by swapping it on WinEnter/WinLeave.
----@type string|nil
-local saved_guicursor
----@type string|nil
-local applied_guicursor
-
----Point `DebriefHudCursor` at the current-step row colours, so a cursor
----coloured with it merges into that row. A side `DebriefCurrent` leaves
----unset (it is background-only by default) falls back to `Normal`, which is
----what the row paints there. Returns false when the colours cannot be
----resolved, leaving the cursor alone.
----@return boolean defined
-local function define_hud_cursor()
-  local current = vim.api.nvim_get_hl(0, { link = false, name = "DebriefCurrent" })
-  local normal = vim.api.nvim_get_hl(0, { link = false, name = "Normal" })
-  local fg = current.fg or normal.fg
-  local bg = current.bg or normal.bg
-  if fg == nil or bg == nil then
-    return false
+---Clear the boxed why note from the highlighted buffer, if any. The HUD
+---says the why itself, so showing it removes the in-code duplicate.
+local function clear_why_box()
+  if highlighted_buf and vim.api.nvim_buf_is_valid(highlighted_buf) then
+    vim.api.nvim_buf_clear_namespace(highlighted_buf, why_ns, 0, -1)
   end
-  vim.api.nvim_set_hl(0, "DebriefHudCursor", { bg = bg, fg = fg })
-  return true
 end
 
----Swap the global `guicursor` for one colouring the normal-mode cursor with
----`DebriefHudCursor`, so the cursor sits invisibly on the highlighted step
----instead of duplicating its highlight. No-op when already swapped. The
----swap covers normal mode only: the HUD keys are normal-mode, and a
----command-line cursor stays the user's.
-local function apply_hud_cursor()
-  if saved_guicursor ~= nil then
-    return
+---Clear the step highlight and why box from the highlighted buffer, if any.
+local function clear_step_marks()
+  if highlighted_buf and vim.api.nvim_buf_is_valid(highlighted_buf) then
+    vim.api.nvim_buf_clear_namespace(highlighted_buf, line_ns, 0, -1)
+    vim.api.nvim_buf_clear_namespace(highlighted_buf, why_ns, 0, -1)
   end
-  if not define_hud_cursor() then
-    return
-  end
-  local original = vim.o.guicursor
-  -- Strip `n` from the original entries first, so the HUD entry below is
-  -- the only normal-mode entry in the applied value.
-  local entries = {}
-  for entry in original:gmatch("[^,]+") do
-    local modes, style = entry:match("^([^:]*):(.*)$")
-    if modes and style then
-      local kept = {}
-      for mode in modes:gmatch("[^-]+") do
-        if mode ~= "n" then
-          table.insert(kept, mode)
-        end
-      end
-      if #kept > 0 then
-        table.insert(entries, table.concat(kept, "-") .. ":" .. style)
-      end
-    end
-  end
-  table.insert(entries, "n:block-DebriefHudCursor")
-  local applied = table.concat(entries, ",")
-  saved_guicursor = original
-  applied_guicursor = applied
-  vim.o.guicursor = applied
-end
-
----Undo `apply_hud_cursor`, unless `guicursor` changed under us while the
----HUD held focus (a colorscheme or the user set it): restoring then would
----clobber their newer value.
-local function restore_hud_cursor()
-  if saved_guicursor == nil then
-    return
-  end
-  local saved = saved_guicursor
-  local applied = applied_guicursor
-  saved_guicursor = nil
-  applied_guicursor = nil
-  if vim.o.guicursor == applied then
-    vim.o.guicursor = saved
-  end
+  highlighted_buf = nil
 end
 
 ---Window title text for the current state: the waiting label while a
@@ -188,8 +135,11 @@ function M.setup(o)
     group = group,
     callback = function(ev)
       if ev.buf == buf then
-        restore_hud_cursor()
+        cursor.restore()
         buf, win = nil, nil
+      end
+      if ev.buf == highlighted_buf then
+        highlighted_buf = nil
       end
     end,
   })
@@ -200,7 +150,7 @@ function M.setup(o)
       -- window is the one entered.
       local entered = ev.win or vim.api.nvim_get_current_win()
       if entered == win then
-        apply_hud_cursor()
+        cursor.apply()
         apply_title(true)
       end
     end,
@@ -211,7 +161,7 @@ function M.setup(o)
       -- At WinLeave the current window is still the one being left.
       local left = ev.win or vim.api.nvim_get_current_win()
       if left == win then
-        restore_hud_cursor()
+        cursor.restore()
         apply_title(false)
       end
     end,
@@ -221,9 +171,19 @@ function M.setup(o)
   vim.api.nvim_create_autocmd("ColorScheme", {
     group = group,
     callback = function()
-      vim.schedule(define_hud_cursor)
+      vim.schedule(cursor.define)
     end,
   })
+  -- A checkout or commit in another terminal moves branch/HEAD under a
+  -- loaded tour: re-derive the stale/missing badges when the user comes
+  -- back, instead of only when the tour file is rewritten.
+  local function refresh()
+    vim.schedule(function()
+      M.refresh_status()
+    end)
+  end
+  vim.api.nvim_create_autocmd("BufEnter", { group = group, callback = refresh })
+  vim.api.nvim_create_autocmd("FocusGained", { group = group, callback = refresh })
 end
 
 ---@return DebriefTour|nil
@@ -300,7 +260,7 @@ local function paint()
     -- No step rows on screen while waiting: stale ranges from a previous
     -- tour must not resolve clicks (or anything else) against this paint.
     last_ranges = {}
-    lines = render.pending_lines(width)
+    lines = render.pending_lines(width, nil, pending_label)
   end
   vim.bo[buf].modifiable = true
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -344,7 +304,7 @@ local function redraw()
   if tour and not pending then
     lines = render.lines(tour, width, missing)
   else
-    lines = render.pending_lines(width)
+    lines = render.pending_lines(width, nil, pending_label)
   end
   vim.api.nvim_win_set_config(win, geometry(#lines))
   paint()
@@ -431,6 +391,12 @@ local function jump(opts)
   if not step then
     return false
   end
+  if step.kind == "deleted" then
+    -- The round removed this file: there is no code to land on. The step
+    -- still counts as visited; the HUD block and its why carry the stop.
+    clear_step_marks()
+    return true
+  end
   if vim.fn.filereadable(step.abs_path) == 0 then
     notify(string.format("Step %d: file not found: %s", index, step.file), vim.log.levels.WARN)
     return false
@@ -448,10 +414,8 @@ local function jump(opts)
   end
   vim.api.nvim_win_set_cursor(target, { first_row, 0 })
   vim.cmd("normal! zz")
-  for _, id in ipairs(vim.api.nvim_list_bufs()) do
-    vim.api.nvim_buf_clear_namespace(id, line_ns, 0, -1)
-    vim.api.nvim_buf_clear_namespace(id, why_ns, 0, -1)
-  end
+  clear_step_marks()
+  highlighted_buf = bufnr
   -- `line_hl_group` covers `end_row` itself, so the last highlighted row is
   -- `end_line - 1` (0-based), not `end_line`.
   vim.api.nvim_buf_set_extmark(bufnr, line_ns, first_row - 1, 0, {
@@ -501,22 +465,79 @@ function M.goto_index(i)
 end
 
 ---Next step, wrapping from the last back to the first: `]t` held down walks
----the whole tour and starts over.
+---the whole tour and starts over. `count` walks that many steps (a count
+---prefix from the code reaches here through the Lua API or `:Debrief next N`).
+---@param count? number
 ---@return boolean
-function M.next()
+function M.next(count)
   if not tour then
     return M.goto_index(1)
   end
-  return M.goto_index(index % #tour.steps + 1)
+  local n = math.max(1, math.floor(tonumber(count) or 1))
+  return M.goto_index((index - 1 + n) % #tour.steps + 1)
 end
 
 ---Previous step, wrapping from the first to the last.
+---@param count? number
 ---@return boolean
-function M.prev()
+function M.prev(count)
   if not tour then
     return M.goto_index(1)
   end
-  return M.goto_index((index - 2) % #tour.steps + 1)
+  local n = math.max(1, math.floor(tonumber(count) or 1))
+  return M.goto_index((index - 1 - n) % #tour.steps + 1)
+end
+
+---Re-derive missing/stale for the loaded tour. `force` bypasses the
+---(root, branch, head) memo `set_tour` keeps for watcher rewrites of the
+---same tour: the stored branch/head in the key never change, but the live
+---ones do when HEAD moves under a loaded tour.
+---@param force? boolean
+local function refresh_status_values(force)
+  if not tour then
+    return
+  end
+  missing, missing_count = tour_mod.missing_steps(tour)
+  local key = tour.root .. "\31" .. (tour.branch or "") .. "\31" .. (tour.head or "")
+  if force or key ~= stale_key then
+    stale_key = key
+    stale_reason = tour_mod.stale_reason(tour)
+  end
+end
+
+---Whether two missing-index sets name the same steps.
+---@param a table<number, boolean>
+---@param b table<number, boolean>
+---@return boolean
+local function same_missing(a, b)
+  for i in pairs(a) do
+    if not b[i] then
+      return false
+    end
+  end
+  for i in pairs(b) do
+    if not a[i] then
+      return false
+    end
+  end
+  return true
+end
+
+---Recompute the loaded tour's stale/missing badges against the live repo
+---and repaint when they changed. Called on BufEnter/FocusGained so a
+---checkout elsewhere is picked up without reloading the tour file.
+---@return { stale: string|nil, missing: table<number, boolean>, missing_count: integer }
+function M.refresh_status()
+  if not tour then
+    return { stale = nil, missing = {}, missing_count = 0 }
+  end
+  local prev_stale, prev_missing, prev_count = stale_reason, missing, missing_count
+  refresh_status_values(true)
+  if stale_reason ~= prev_stale or missing_count ~= prev_count or not same_missing(missing, prev_missing) then
+    redraw()
+    apply_title(vim.api.nvim_get_current_win() == win)
+  end
+  return { stale = stale_reason, missing = missing, missing_count = missing_count }
 end
 
 ---@param t DebriefTour
@@ -524,14 +545,10 @@ end
 ---@return { stale: string|nil, missing: table<number, boolean>, missing_count: integer }
 function M.set_tour(t, opts)
   pending = false
+  pending_label = nil
   stop_spinner()
   tour = t
-  missing, missing_count = tour_mod.missing_steps(t)
-  local key = t.root .. "\31" .. (t.branch or "") .. "\31" .. (t.head or "")
-  if key ~= stale_key then
-    stale_key = key
-    stale_reason = tour_mod.stale_reason(t)
-  end
+  refresh_status_values(false)
   if opts and opts.keep_index then
     index = math.floor(math.max(1, math.min(index, #t.steps)))
     for i in pairs(visited) do
@@ -560,11 +577,10 @@ local function map_hud_keys()
   -- so negative deltas wrap without a special case.
   local walk = function(direction)
     return function()
-      if tour then
-        local target = (index - 1 + direction * vim.v.count1) % #tour.steps + 1
-        M.goto_index(target)
+      if direction > 0 then
+        M.next(vim.v.count1)
       else
-        M.goto_index(1)
+        M.prev(vim.v.count1)
       end
       M.focus()
     end
@@ -647,7 +663,7 @@ function M.open(opts)
   if tour and not pending then
     lines = render.lines(tour, hud_width(), missing)
   else
-    lines = render.pending_lines(hud_width())
+    lines = render.pending_lines(hud_width(), nil, pending_label)
   end
   if win and vim.api.nvim_win_is_valid(win) then
     vim.api.nvim_win_set_config(win, geometry(#lines))
@@ -660,9 +676,7 @@ function M.open(opts)
   vim.wo[win].cursorline = false
   vim.wo[win].cursorcolumn = false
   -- The HUD says the why itself; the boxed note in the code would duplicate it.
-  for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-    vim.api.nvim_buf_clear_namespace(bufnr, why_ns, 0, -1)
-  end
+  clear_why_box()
   paint()
   if pending then
     start_spinner()
@@ -691,7 +705,7 @@ end
 ---when `<CR>` hides the HUD on entering the block it marks.
 ---@param opts? { keep_highlight?: boolean }
 function M.hide(opts)
-  restore_hud_cursor()
+  cursor.restore()
   if pending then
     stop_spinner()
   end
@@ -702,10 +716,7 @@ function M.hide(opts)
   if opts and opts.keep_highlight then
     return
   end
-  for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-    vim.api.nvim_buf_clear_namespace(bufnr, line_ns, 0, -1)
-    vim.api.nvim_buf_clear_namespace(bufnr, why_ns, 0, -1)
-  end
+  clear_step_marks()
 end
 
 ---Whether a tour request is in flight (the HUD shows the waiting state).
@@ -716,9 +727,12 @@ end
 
 ---Show the waiting state in the HUD window — same buffer, geometry, and
 ---keys as the tour — until `set_tour` replaces it on arrival. Never takes
----focus, so the code stays put while the agent works.
-function M.show_pending()
+---focus, so the code stays put while the agent works. `label` names the
+---delivery (agent + permission scope, or "custom sink") in the wait text.
+---@param label? string
+function M.show_pending(label)
   pending = true
+  pending_label = type(label) == "string" and label ~= "" and label or nil
   start_spinner()
   M.open({ focus = false })
 end
@@ -727,6 +741,7 @@ end
 ---the HUD window (nothing to show until the tour arrives).
 function M.clear_pending()
   pending = false
+  pending_label = nil
   stop_spinner()
   if tour then
     redraw()
@@ -739,6 +754,7 @@ end
 ---file watcher alongside this.
 function M.close()
   pending = false
+  pending_label = nil
   stop_spinner()
   M.hide()
   tour = nil

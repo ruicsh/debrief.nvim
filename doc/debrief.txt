@@ -46,11 +46,12 @@ If the agent runs outside Neovim, put this in `AGENTS.md` /
     After finishing a multi-file change, write the debrief to the
     store path shown by `:Debrief path` (per repo+branch, under
     `stdpath("data")/debrief/`), copying `timestamp`/`repo`/
-    `branch`/`head` from the `:Debrief prompt` output:
+    `branch`/`head`/`base` from the `:Debrief prompt` output:
     {"timestamp": 0, "repo": "abs/repo", "branch": "main",
-     "head": "abc1234", "title": "...", "summary": "...",
-     "steps": [{"file": "repo/relative/path", "line": 1,
-     "end_line": 2, "why": "one sentence"}]}
+     "head": "abc1234", "base": "main", "title": "...",
+     "summary": "...",
+     "steps": [{"file": "repo/relative/path", "kind": "core",
+     "line": 1, "end_line": 2, "why": "one sentence"}]}
     Order steps logically, verify every line number, and cover
     every file you changed.
 
@@ -84,6 +85,9 @@ OPTIONS                                       *debrief-options*
                                 -- = failed; may be async; done(true, nil,
                                 -- true) = tour file already written (loads
                                 -- at once)
+        base = nil,             -- ref the round is diffed against (a
+                                -- :Debrief request <base> arg wins; the
+                                -- upstream is the default)
       },
     }
 
@@ -113,18 +117,26 @@ COMMANDS                                      *debrief-commands*
                      directory (`~` expanded); the default is this
                      branch's store file, falling back to a legacy
                      `.debrief.json` at the git root.
-:Debrief next/prev   Next / previous step (wraps). :Debrief first/last
-                     jump to the ends. With no debrief, warn and do
-                     nothing.
-:Debrief request     Ask the agent for a debrief (sink, headless CLI, or
-                     clipboard) and watch for its file. Watching
-                     starts on successful delivery; the HUD shows a
-                     waiting spinner, then opens on arrival. Toggle
+:Debrief next/prev   Next / previous step (wraps); a count prefix or
+                     `:Debrief next 3` walks that many steps.
+                     :Debrief first/last jump to the ends. With no
+                     debrief, warn and do nothing.
+:Debrief request [base]
+                     Ask the agent for a debrief diffed against
+                     `base` (default: configured, else upstream)
+                     (sink, headless CLI, or clipboard) and watch
+                     for its file. Watching starts on successful
+                     delivery; the HUD shows a waiting spinner
+                     naming the agent + its permission scope, then
+                     opens on arrival. Toggle
                      or close while in flight cancels the request —
                      killing a direct agent CLI outright; a late
                      reply is ignored.
-:Debrief prompt      Copy the debrief prompt to the clipboard (in a git
-                     repo it includes a capped changed-file list).
+:Debrief prompt [base]
+                     Copy the debrief prompt to the clipboard (in a
+                     git repo it includes capped changed-file lists:
+                     worktree status, plus the diff vs `base` when
+                     one resolves).
 :Debrief path        Show the loaded (or configured) debrief path.
 :Debrief close       Hide the HUD, forget the debrief, stop watching.
 
@@ -165,8 +177,12 @@ DEBRIEF FORMAT                                *debrief-format*
 `why`. `line` defaults to 1, `end_line` is optional, `title` to
 `Debrief`; `summary` renders at the top of the HUD (capped at
 three lines).
-`timestamp` (epoch seconds), `repo`, `branch`, and `head` (short
-HEAD; `HEAD` alias accepted) name the state the lines refer to.
+`timestamp` (epoch seconds), `repo`, `branch`, `head` (short
+HEAD; `HEAD` alias accepted), and `base` (the ref the round was
+diffed against) name the state the lines refer to. A step
+`kind` of "deleted" (aliases: other removal spellings,
+`status`) marks a removed file: never reported missing, and
+walking to it lands nowhere but counts visited.
 Step paths resolve against the stored `repo` root when present
 (a stored debrief loaded from its own repo resolves against the
 current repo root instead), else the debrief file's directory. Bare
@@ -179,7 +195,9 @@ file end clamps to the last line.
 A malformed debrief fails the whole load, naming the offending step or
 path. Loading also warns by name when the tour is stale (its stored
 branch/head differ from the repo's) or step files are missing; the
-HUD badges both. While watching, an invalid rewrite warns and keeps the old
+HUD badges both and re-derives the badges on `BufEnter`/
+`FocusGained`, so a checkout in another terminal is picked up
+without reloading. While watching, an invalid rewrite warns and keeps the old
 debrief; a valid one reloads in place, keeping the current step.
 
 HIGHLIGHT GROUPS                               *debrief-highlights*
@@ -221,16 +239,17 @@ LUA API                                          *debrief-api*
     require("debrief").setup(opts)  -- see |debrief-options|
     require("debrief").load(path?)  -- boolean; step 1, watch
     require("debrief").open()       -- boolean; load or focus HUD
-    require("debrief").request()    -- ask agent; watch on delivery
+    require("debrief").request(base?) -- ask agent; watch on delivery
     require("debrief").close()      -- hide, forget debrief, stop watching
     require("debrief").toggle()     -- boolean (visible after)
-    require("debrief").next()/.prev() -- boolean; wrapped walk
+    require("debrief").next(count?)/.prev(count?)
+                                    -- boolean; wrapped walk, count steps
     require("debrief").tour()       -- loaded debrief or nil
     require("debrief").current()    -- 1-based step; 1 if none
 
 Debrief: `{ title, summary?, steps, path, root, timestamp?, repo,
-branch?, head? }`; step:
-`{ file, abs_path, line, end_line?, why }`. `first`/`last` are
+branch?, head?, base? }`; step:
+`{ file, abs_path, line, end_line?, kind?, why }`. `first`/`last` are
 `:Debrief` subcommands only.
 
 HEALTH                                      *debrief-health*
@@ -238,4 +257,5 @@ HEALTH                                      *debrief-health*
 `:checkhealth debrief` reports the Neovim version (error below
 0.12), git availability (warning if missing), and where
 `:Debrief request` delivers: sink, agent CLI, or clipboard (a
-configured CLI missing from PATH warns by name).
+configured CLI missing from PATH warns by name; a resolved CLI
+is named with its permission scope).

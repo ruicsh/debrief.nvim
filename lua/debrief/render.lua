@@ -155,7 +155,12 @@ function M.lines(t, width, missing_steps)
   local why_width = math.max(10, width - 5)
   for i, step in ipairs(t.steps) do
     local range = step.end_line and step.end_line ~= step.line and ("-" .. step.end_line) or ""
-    local pad = missing_steps and missing_steps[i] and "!" or " "
+    local pad = " "
+    if step.kind == "deleted" then
+      pad = "-"
+    elseif missing_steps and missing_steps[i] then
+      pad = "!"
+    end
     local prefix = pad .. string.format("%d. ", i)
     local suffix = string.format(":%d%s", step.line, range)
     local loc = prefix .. step.file .. suffix
@@ -184,15 +189,20 @@ end
 ---line. Pure, so tests assert the layout without a window.
 ---@param width number
 ---@param frame? number spinner frame; frame 1 when nil
+---@param label? string delivery label (agent name + permission scope, or "custom sink")
 ---@return string[] lines
-function M.pending_lines(width, frame)
+function M.pending_lines(width, frame, label)
   local lines = { "" }
-  local wrapped = wrap("Debrief request sent — waiting for the agent…", math.max(10, width - 5))
-  for i, text in ipairs(wrapped) do
+  local text = "Debrief request sent — waiting for the agent…"
+  if label and label ~= "" then
+    text = "Debrief request sent via " .. label .. " — waiting for the agent…"
+  end
+  local wrapped = wrap(text, math.max(10, width - 5))
+  for i, wrapped_line in ipairs(wrapped) do
     if i == 1 then
-      table.insert(lines, "  " .. M.spinner_glyph(frame) .. " " .. text)
+      table.insert(lines, "  " .. M.spinner_glyph(frame) .. " " .. wrapped_line)
     else
-      table.insert(lines, "  " .. text)
+      table.insert(lines, "  " .. wrapped_line)
     end
   end
   table.insert(lines, "")

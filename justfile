@@ -26,8 +26,12 @@ types:
 format:
     stylua lua/ plugin/ tests/
 
+# Check formatting without rewriting (use `just format` to fix)
+format-check:
+    stylua --check lua/ plugin/ tests/
+
 # Run all checks
-check: format lint test
+check: format-check lint test
 
 # Re-recording happens in your own Neovim config. Needs vhs and a config
 # with debrief's keys mapped; see demo/demo.tape.

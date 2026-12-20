@@ -62,8 +62,9 @@ local function agent_check(out)
   end
   if name then
     local cmd = prompt_mod.agent_cmd(name)
+    local scope = prompt_mod.agent_scope(name)
     if cmd and vim.fn.executable(cmd) == 1 then
-      out.ok(string.format("direct agent adapter: %s (%s)", name, cmd))
+      out.ok(string.format("direct agent adapter: %s (%s)%s", name, cmd, scope and (" — " .. scope) or ""))
     else
       out.warn(string.format("agent CLI %q (%s) not found in PATH", name, cmd or "?"))
     end

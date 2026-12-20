@@ -29,8 +29,8 @@ No global keymaps are installed; add your own via `keys` as above. The HUD gets 
 If your agent runs outside Neovim, put this in `AGENTS.md` / `CLAUDE.md` instead of step 1:
 
 ```markdown
-After finishing a multi-file change, write the debrief to the store path shown by `:Debrief path` in Neovim (per repo+branch, under `stdpath("data")/debrief/`), copying `timestamp`/`repo`/`branch`/`head` from the `:Debrief prompt` output:
-{"timestamp": 0, "repo": "abs/repo", "branch": "main", "head": "abc1234", "title": "...", "summary": "...", "steps": [{"file": "repo/relative/path", "line": 1, "end_line": 2, "why": "one sentence"}]}
+After finishing a multi-file change, write the debrief to the store path shown by `:Debrief path` in Neovim (per repo+branch, under `stdpath("data")/debrief/`), copying `timestamp`/`repo`/`branch`/`head`/`base` from the `:Debrief prompt` output:
+{"timestamp": 0, "repo": "abs/repo", "branch": "main", "head": "abc1234", "base": "main", "title": "...", "summary": "...", "steps": [{"file": "repo/relative/path", "kind": "core", "line": 1, "end_line": 2, "why": "one sentence"}]}
 Order steps logically, verify every line number, and cover every file you changed.
 ```
 
@@ -52,23 +52,24 @@ opts = {
   },
   request = { -- custom delivery for :Debrief request; overrides agent when set
     sink = nil, -- fn(prompt, done): done()/done(true) = delivered, done(false, err) or throwing = failed; may be async; done(true, nil, true) = tour file already written (loads at once)
+    base = nil, -- ref the round is diffed against (a :Debrief request <base> arg wins; the upstream is the default)
   },
 }
 ```
 
 ## Commands
 
-| Command                   | Action                                                                                                                                                                                                                                           |
+| Command                   | Action                                                                                                                                                                                                                                           |           |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `:Debrief [open]`         | Open HUD at the current step and focus it; if no debrief is loaded, loads the configured path first (step 1, focus stays in the code)                                                                                                            |
-| `:Debrief toggle`         | Toggle HUD (keeps debrief/step/watch); loads if none in hand; cancels a pending request                                                                                                                                                          |
-| `:Debrief load [path]`    | Load a debrief, jump to step 1, start watching (explicit path resolves from the current directory, `~` expanded; the default is this branch's store file, falling back to a legacy `.debrief.json` at the git root)                              |
-| `:Debrief next` / `prev`  | Next / previous step (wraps)                                                                                                                                                                                                                     |
-| `:Debrief first` / `last` | First / last step                                                                                                                                                                                                                                |
-| `:Debrief request`        | Ask the agent for a debrief; watch for its file once delivery succeeds (HUD waits with a spinner, then opens on arrival). Toggle or close while a request is in flight cancels it — killing a direct agent CLI outright; a late reply is ignored |
-| `:Debrief prompt`         | Copy the debrief prompt to the clipboard (includes a capped changed-file list in a git repo)                                                                                                                                                     |
-| `:Debrief path`           | Show the loaded (or configured) debrief path                                                                                                                                                                                                     |
-| `:Debrief close`          | Hide HUD, forget debrief, stop watching                                                                                                                                                                                                          |
+| `:Debrief [open]`         | Open HUD at the current step and focus it; if no debrief is loaded, loads the configured path first (step 1, focus stays in the code)                                                                                                            |           |
+| `:Debrief toggle`         | Toggle HUD (keeps debrief/step/watch); loads if none in hand; cancels a pending request                                                                                                                                                          |           |
+| `:Debrief load [path]`    | Load a debrief, jump to step 1, start watching (explicit path resolves from the current directory, `~` expanded; the default is this branch's store file, falling back to a legacy `.debrief.json` at the git root)                              |           |
+| `:Debrief next` / `prev`  | Next / previous step (wraps); a count prefix or `:Debrief next 3` walks that many steps                                                                                                                                                            |         |
+| `:Debrief first` / `last` | First / last step                                                                                                                                                                                                                                |           |
+| `:Debrief request [base]` | Ask the agent for a debrief diffed against `base` (default: upstream); watch once delivered (HUD spinner names agent + scope, then opens on arrival). Toggle/close while in flight cancels it — killing a direct agent CLI outright; a late reply is ignored ||
+| `:Debrief prompt [base]`  | Copy the debrief prompt to the clipboard (includes capped changed-file lists: worktree status, plus the diff vs `base` when one resolves)                                                                                                        |           |
+| `:Debrief path`           | Show the loaded (or configured) debrief path                                                                                                                                                                                                     |           |
+| `:Debrief close`          | Hide HUD, forget debrief, stop watching                                                                                                                                                                                                          |           |
 
 ### HUD keys (buffer-local, while the HUD holds focus):
 
@@ -110,9 +111,9 @@ opts = {
 }
 ```
 
-- `steps` (non-empty) is the contract; each step needs `file` and non-blank `why`. `line` defaults to 1, `end_line` is optional, `title` defaults to `Debrief`; `summary` renders at the top of the HUD (capped at three lines). `timestamp` (epoch seconds), `repo`, `branch`, and `head` (short HEAD; `HEAD` alias accepted) name the state the lines refer to and are kept on the debrief object. Step paths resolve against the debrief's stored `repo` when present (when a stored debrief is loaded from its own repository, the current repo root wins instead), else the debrief file's directory; absolute paths are used as written.
+- `steps` (non-empty) is the contract; each step needs `file` and non-blank `why`. `line` defaults to 1, `end_line` is optional, `title` defaults to `Debrief`; `summary` renders at the top of the HUD (capped at three lines). `timestamp` (epoch seconds), `repo`, `branch`, `head` (short HEAD; `HEAD` alias accepted), and `base` (the ref the round was diffed against) name the state the lines refer to and are kept on the debrief object. A step `kind` of `"deleted"` (aliases: other removal spellings, `status`) marks a removed file: never reported missing, and walking to it lands nowhere but counts visited. Step paths resolve against the debrief's stored `repo` when present (when a stored debrief is loaded from its own repository, the current repo root wins instead), else the debrief file's directory; absolute paths are used as written.
 - Lenient parsing: bare step arrays, aliases (`path`, `lnum`/`start_line`, `endLine`/`last_line`, `text`/`explanation`/`description`/`summary`/`title` — first present wins), and numeric-string lines are accepted; values below 1 clamp to 1, and an `end_line` before `line` clamps to `line`. A jump clamps lines past the file end to the last line.
-- A malformed debrief fails the whole load, naming the offending step or path. Loading also warns by name when the tour is stale (its stored branch/head differ from the repo's current branch/head) or step files are missing; the HUD badges both. While watching, an invalid rewrite warns and keeps the old debrief; a valid rewrite reloads in place, clamped, keeping the current step.
+- A malformed debrief fails the whole load, naming the offending step or path. Loading also warns by name when the tour is stale (its stored branch/head differ from the repo's current branch/head) or step files are missing; the HUD badges both and re-derives the badges on `BufEnter`/`FocusGained`, so a checkout in another terminal is picked up without reloading. While watching, an invalid rewrite warns and keeps the old debrief; a valid rewrite reloads in place, clamped, keeping the current step.
 
 ## Highlight groups
 
@@ -145,19 +146,19 @@ local d = require("debrief")
 d.setup(opts)
 d.load(path?)   -- load, jump to step 1, watch; returns boolean
 d.open()        -- load if none in hand, else jump to current step and focus HUD; returns boolean
-d.request()     -- ask agent; watch on delivery
+d.request(base?) -- ask agent (diffed against base); watch on delivery
 d.toggle()      -- boolean (visible after); cancels a pending request
-d.next() / d.prev() -- boolean; wrapped walk
+d.next(count?) / d.prev(count?) -- boolean; wrapped walk, count steps
 d.close()
 d.tour()        -- loaded debrief ({ title, summary?, steps, path, root, timestamp?, repo, branch?, head? }) or nil
 d.current()     -- 1-based current step (1 when no debrief loaded)
 ```
 
-A debrief is `{ title, summary?, steps, path, root, timestamp?, repo, branch?, head? }`; a step is `{ file, abs_path, line, end_line?, why }`. `first`/`last` are `:Debrief` subcommands only.
+A debrief is `{ title, summary?, steps, path, root, timestamp?, repo, branch?, head?, base? }`; a step is `{ file, abs_path, line, end_line?, kind?, why }`. `first`/`last` are `:Debrief` subcommands only.
 
 ## Health, tests, license
 
-`:checkhealth debrief` reports the Neovim version (error below 0.12), git availability (warning if missing), and where `:Debrief request` delivers: a custom `request.sink`, the resolved agent CLI, or the clipboard (a configured CLI missing from PATH warns by name).
+`:checkhealth debrief` reports the Neovim version (error below 0.12), git availability (warning if missing), and where `:Debrief request` delivers: a custom `request.sink`, the resolved agent CLI named with its permission scope, or the clipboard (a configured CLI missing from PATH warns by name).
 
 ```bash
 just test   # headless specs
