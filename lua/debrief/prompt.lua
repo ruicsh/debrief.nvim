@@ -51,13 +51,29 @@ local adapters = {
     model_flag = "--model",
     scope = "--auto",
   },
+  pi = {
+    cmd = {
+      "pi",
+      "--print",
+      "--no-session",
+      "--no-extensions",
+      "--no-mcp",
+      "{model}",
+      "--tools",
+      "read,bash,edit,write",
+      "{prompt}",
+    },
+    stdin = false,
+    model_flag = "--model",
+    scope = "tools: read, bash, edit, write (no sandbox)",
+  },
 }
 
 ---Fallback order when no tool is configured: the first installed CLI wins.
-local adapter_order = { "opencode", "claude", "codex", "copilot", "gemini" }
+local adapter_order = { "opencode", "claude", "codex", "copilot", "gemini", "pi" }
 
 ---@class DebriefRequestOpts
----@field agent? string adapter name (opencode, claude, codex, copilot, gemini);
+---@field agent? string adapter name (opencode, claude, codex, copilot, gemini, pi);
 ---  nil auto-detects the first installed adapter
 ---@field model? string model passed as the adapter's `--model` flag;
 ---  nil uses the CLI's configured default model
@@ -430,6 +446,10 @@ local function spawn_agent(name, adapter, text, cwd, finish)
     if not ok_send then
       finish(false, "failed to send the prompt to " .. name)
     end
+  else
+    -- A job's stdin is an open pipe by default; close it so a CLI that
+    -- reads piped stdin to EOF (pi) does not block on a pipe nobody writes.
+    pcall(vim.fn.chanclose, job, "stdin")
   end
 end
 

@@ -538,6 +538,27 @@ local function main()
       "argv adapter receives the prompt"
     )
 
+    -- deliver: the pi adapter runs --print with no session and the
+    -- read/bash/edit/write tool allowlist, prompt last through {prompt}.
+    -- The fake reads stdin to EOF first, like real pi with piped stdin:
+    -- delivery only completes if debrief closes the job's stdin pipe.
+    fake_agent("pi", "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/pi_args_seen.txt\nexit 0")
+    prompt_mod.setup({ agent = "pi" })
+    local pi_delivered
+    prompt_mod.deliver("PI_MARKER", function(sent_ok)
+      pi_delivered = sent_ok
+    end, fakebin)
+    local pi_done = vim.wait(3000, function()
+      return pi_delivered ~= nil
+    end, 50)
+    eq(pi_done, true, "pi delivery reports back")
+    eq(pi_delivered, true, "pi delivery reports success")
+    local pi_args = table.concat(vim.fn.readfile(fakebin .. "/pi_args_seen.txt"), "\n")
+    contains(pi_args, "--print\n--no-session", "pi runs print mode with no session")
+    contains(pi_args, "--no-extensions\n--no-mcp", "pi loads no extensions or MCP servers")
+    contains(pi_args, "--tools\nread,bash,edit,write", "pi allowlists read/bash/edit/write")
+    contains(pi_args, "edit,write\nPI_MARKER", "pi receives the prompt as the last argument")
+
     -- deliver: agent.model expands to the adapter's --model flag pair.
     fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/args_seen.txt\nexit 0")
     prompt_mod.setup({ agent = "opencode", model = "test-model-1" })
@@ -644,6 +665,7 @@ local function main()
   eq(prompt_mod.resolve_agent(), "claude", "deprecated sidekick option still names the adapter")
   eq(prompt_mod.agent_scope("nosuchagent"), nil, "unknown agent has no permission scope")
   contains(prompt_mod.agent_scope("copilot") or "", "--allow-all-tools", "copilot scope names the grant")
+  contains(prompt_mod.agent_scope("pi") or "", "no sandbox", "pi scope names the missing sandbox")
 
   -- a non-string path warns and keeps the previously configured path.
   local before_path = tour_mod.default_path()
