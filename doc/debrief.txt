@@ -182,7 +182,9 @@ HEAD; `HEAD` alias accepted), and `base` (the ref the round was
 diffed against) name the state the lines refer to. A step
 `kind` of "deleted" (aliases: other removal spellings,
 `status`) marks a removed file: never reported missing, and
-walking to it lands nowhere but counts visited.
+walking to it lands nowhere but counts visited; the HUD flags
+it with a `[deleted]` tag. Pair debrief with your own git-diff
+plugin for in-buffer before/after if you want it.
 Step paths resolve against the stored `repo` root when present
 (a stored debrief loaded from its own repo resolves against the
 current repo root instead), else the debrief file's directory. Bare

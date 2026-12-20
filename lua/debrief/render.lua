@@ -155,24 +155,28 @@ function M.lines(t, width, missing_steps)
   local why_width = math.max(10, width - 5)
   for i, step in ipairs(t.steps) do
     local range = step.end_line and step.end_line ~= step.line and ("-" .. step.end_line) or ""
+    local deleted = step.kind == "deleted"
     local pad = " "
-    if step.kind == "deleted" then
-      pad = "-"
-    elseif missing_steps and missing_steps[i] then
+    if not deleted and missing_steps and missing_steps[i] then
       pad = "!"
     end
     local prefix = pad .. string.format("%d. ", i)
     local suffix = string.format(":%d%s", step.line, range)
+    -- The tag carries the delete flag on its own, so it is appended only
+    -- after the location fits: clamp the location, never the tag.
+    local tag = deleted and " [deleted]" or ""
+    local tag_width = vim.fn.strdisplaywidth(tag)
     local loc = prefix .. step.file .. suffix
-    if vim.fn.strdisplaywidth(loc) > width then
-      local budget = math.floor(width) - vim.fn.strdisplaywidth(prefix) - vim.fn.strdisplaywidth(suffix)
+    if vim.fn.strdisplaywidth(loc) + tag_width > width then
+      local budget = math.floor(width) - tag_width - vim.fn.strdisplaywidth(prefix) - vim.fn.strdisplaywidth(suffix)
       loc = prefix .. middle_truncate(step.file, budget) .. suffix
       -- A tiny budget makes middle_truncate emit at least "x...", which
       -- can still overflow; the tail clamp is the final bound.
-      if vim.fn.strdisplaywidth(loc) > width then
-        loc = truncate(loc, math.floor(width))
+      if vim.fn.strdisplaywidth(loc) + tag_width > width then
+        loc = truncate(loc, math.floor(width) - tag_width)
       end
     end
+    loc = loc .. tag
     table.insert(lines, loc)
     local first = #lines
     for _, text in ipairs(wrap(step.why, why_width)) do

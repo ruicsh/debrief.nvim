@@ -211,13 +211,27 @@ local function main()
   end
   eq(marked_missing, true, "hud marks a missing step with !")
   local deleted_lines = hud._lines(deleted_tour, 40)
-  local marked_deleted = false
+  local tagged_deleted, spaced_deleted = false, false
   for _, line in ipairs(deleted_lines) do
     if line:find("1. gone.ts:1", 1, true) then
-      marked_deleted = line:sub(1, 1) == "-"
+      tagged_deleted = line:find("[deleted]", 1, true) ~= nil
+      spaced_deleted = line:sub(1, 1) == " "
     end
   end
-  eq(marked_deleted, true, "hud marks a deleted step with -")
+  eq(tagged_deleted, true, "hud tags a deleted step [deleted]")
+  eq(spaced_deleted, true, "hud puts no - or ! pad on a deleted step")
+  do
+    -- hud lines: on a narrow HUD the [deleted] tag survives truncation.
+    local narrow_tour = assert(tour_mod.parse({
+      steps = {
+        { file = "very/long/path/to/some/file.lua", line = 12, why = "Removed.", kind = "deleted" },
+      },
+    }, "/repo", "/repo/.debrief.json"))
+    local narrow_lines = hud._lines(narrow_tour, 20)
+    local narrow_loc = assert(narrow_lines[2])
+    eq(narrow_loc:sub(-10), " [deleted]", "hud keeps the [deleted] tag at a narrow width")
+    eq(vim.fn.strdisplaywidth(narrow_loc) <= 20, true, "hud narrow deleted location fits the width")
+  end
   local missing_set, missing_count = tour_mod.missing_steps(parsed)
   eq(missing_count, 2, "missing check counts files that do not exist")
   eq(missing_set[1], true, "missing check names the missing step index")
