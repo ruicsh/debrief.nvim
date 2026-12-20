@@ -96,21 +96,6 @@ OPTIONS                                       *debrief-options*
       },
     }
 
-Unknown keys warn by dotted name. Mistyped options warn by name and
-are ignored, falling back to the default: `hud` must be a table with
-a corner `position`, a `width` in (0, 1), and a string/table
-`border`; `agent`/`sidekick` must be tables with string `tool`/
-`model` and a positive-number `timeout`; `request` must be a table
-with a function `sink` and a git-ref-shaped `base` (ref characters,
-no leading `-`, no `..`); `silent` must be a boolean; a non-string
-`path` warns by name. The deprecated `sidekick` alias for `agent`
-still works (it warns; `agent` wins field-by-field). A failed
-delivery (sink failure, throw, or `false` return, unknown `tool`,
-its CLI missing from PATH, nonzero exit reported with the agent's
-stderr tail, or exceeding `agent.timeout`) errors with no clipboard
-fallback; with no sink, no `tool` set, and no supported CLI
-installed, the prompt goes to the clipboard instead.
-
 SUPPORTED AGENTS                              *debrief-agents*
 
 `:Debrief request` spawns one of these CLIs headless in a fresh
