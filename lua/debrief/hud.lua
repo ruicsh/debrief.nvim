@@ -395,9 +395,12 @@ local function stop_spinner()
   end
 end
 
----Advance the spinner every 80 ms while a request is pending, redrawing
----the HUD at the new frame. Hiding the HUD stops the timer (see `hide`);
----`open` restarts it while still pending.
+---Advance the spinner every 80 ms while a request is pending. A tick
+---substitutes only the spinner glyph in the existing spinner line (the
+---second display line, after the blank pad row): a full redraw (resize
+---plus replacing every line) repaints the whole popup each frame,
+---flashing its cursor around the window. Hiding the HUD stops the
+---timer (see `hide`); `open` restarts it while still pending.
 local function start_spinner()
   if spinner_timer then
     return
@@ -413,7 +416,20 @@ local function start_spinner()
         return
       end
       spinner_frame = spinner_frame + 1
-      redraw()
+      if not buf or not vim.api.nvim_buf_is_valid(buf) then
+        return
+      end
+      local lines = vim.api.nvim_buf_get_lines(buf, 1, 2, false)
+      local line = lines[1]
+      if not line then
+        return
+      end
+      -- the spinner line is "  <glyph> <text>", and braille glyphs are
+      -- 3 bytes, so bytes 3-5 are the glyph to substitute
+      local substituted = "  " .. spinner_glyph() .. line:sub(6)
+      vim.bo[buf].modifiable = true
+      vim.api.nvim_buf_set_lines(buf, 1, 2, false, { substituted })
+      vim.bo[buf].modifiable = false
     end)
   end)
 end

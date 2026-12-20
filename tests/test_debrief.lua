@@ -643,6 +643,34 @@ local function main()
     return spinner_line() ~= spinner_before
   end, 20)
   eq(animated, true, "pending spinner animates while waiting")
+
+  -- a spinner tick rewrites only the spinner line: replacing every line
+  -- (and resizing) each frame repaints the whole popup, cursor flashing.
+  local function pending_hud_buf()
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        return vim.api.nvim_win_get_buf(win)
+      end
+    end
+    return nil
+  end
+  local hud_buf = assert(pending_hud_buf())
+  local tick_ranges = {}
+  -- returning true from on_lines detaches after the first tick
+  vim.api.nvim_buf_attach(hud_buf, false, {
+    on_lines = function(_, _, _, firstline, lastline)
+      table.insert(tick_ranges, { firstline, lastline })
+      return true
+    end,
+  })
+  local ticked = vim.wait(3000, function()
+    return #tick_ranges > 0
+  end, 20)
+  eq(ticked, true, "spinner tick updates the HUD buffer while waiting")
+  for _, range in ipairs(tick_ranges) do
+    eq(range[1], 1, "spinner tick starts at the spinner line")
+    eq(range[2], 2, "spinner tick ends at the spinner line")
+  end
   eq(ar.toggle(), false, "toggle cancels a pending request")
   eq(pending_visible(), false, "toggle cancel hides the waiting modal")
   write_tour("Round three")
