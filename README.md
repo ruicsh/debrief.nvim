@@ -116,7 +116,7 @@ vim.api.nvim_set_hl(0, "DebriefTitle", { link = "String" })
 
 ## Requirements
 
-- Neovim >= 0.10
+- Neovim >= 0.12
 - git (optional; without it, the default store keys off the current directory and relative explicit paths resolve against it)
 - For `:Debrief request`: `opencode`, `claude`, `codex`, `copilot`, or `gemini` on PATH, or a custom `request.sink`. Otherwise the prompt is copied to the clipboard.
 
@@ -139,7 +139,7 @@ A debrief is `{ title, summary?, steps, path, root, timestamp?, repo, branch?, h
 
 ## Health, tests, license
 
-`:checkhealth debrief` reports the Neovim version (error below 0.10), git availability (warning if missing), and where `:Debrief request` delivers: a custom `request.sink`, the resolved agent CLI, or the clipboard (a configured CLI missing from PATH warns by name).
+`:checkhealth debrief` reports the Neovim version (error below 0.12), git availability (warning if missing), and where `:Debrief request` delivers: a custom `request.sink`, the resolved agent CLI, or the clipboard (a configured CLI missing from PATH warns by name).
 
 ```bash
 just test   # headless specs

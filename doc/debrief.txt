@@ -195,7 +195,7 @@ from `DebriefCurrent` (re-derived whenever the HUD takes focus):
 
 REQUIREMENTS                                *debrief-requirements*
 
-Neovim >= 0.10. git is optional: without it, the default store keys
+Neovim >= 0.12. git is optional: without it, the default store keys
 off the current directory and relative explicit paths resolve
 against it. For `:Debrief request`, one
 agent CLI is enough (`opencode`, `claude`, `codex`, `copilot`, or
@@ -222,6 +222,6 @@ branch?, head? }`; step:
 HEALTH                                      *debrief-health*
 
 `:checkhealth debrief` reports the Neovim version (error below
-0.10), git availability (warning if missing), and where
+0.12), git availability (warning if missing), and where
 `:Debrief request` delivers: sink, agent CLI, or clipboard (a
 configured CLI missing from PATH warns by name).
