@@ -748,92 +748,99 @@ local function main()
   ar.request()
   eq(pending_visible(), false, "failed request hides the waiting modal")
 
-  -- a direct agent reports completion only after writing the tour: the
-  -- modal hides and the tour loads on completion, watcher baseline aside.
-  local direct_dir = vim.fn.tempname()
-  vim.fn.mkdir(direct_dir, "p")
-  vim.fn.writefile({ "x" }, direct_dir .. "/a.ts")
-  local direct_bin = vim.fn.tempname()
-  vim.fn.mkdir(direct_bin, "p")
-  local direct_script = direct_bin .. "/opencode"
-  vim.fn.writefile({
-    "#!/bin/sh",
-    "cat >/dev/null",
-    "cat > " .. direct_dir .. "/.debrief.json <<'EOF'",
-    '{"title":"Direct tour","steps":[{"file":"a.ts","line":1,"why":"Written by the direct agent."}]}',
-    "EOF",
-    "exit 0",
-  }, direct_script)
-  vim.fn.setfperm(direct_script, "rwxr-xr-x")
-  local direct_orig_path = vim.env.PATH
-  vim.env.PATH = direct_bin .. ":" .. direct_orig_path
-  ar.setup({ path = direct_dir .. "/.debrief.json", agent = { tool = "opencode" } })
-  vim.cmd("edit " .. dir .. "/b.ts")
-  ar.request()
-  eq(pending_visible(), true, "direct request shows the waiting modal while running")
-  local direct_loaded = vim.wait(5000, function()
-    local current_tour = ar.tour()
-    return current_tour ~= nil and current_tour.title == "Direct tour"
-  end, 50)
-  vim.env.PATH = direct_orig_path
-  eq(direct_loaded, true, "direct completion loads the written tour")
-  eq(pending_visible(), false, "direct completion hides the waiting modal")
-  eq(hud_visible(), true, "direct completion opens the HUD")
-  eq(focused_float(), true, "direct completion focuses the HUD")
-  local direct_buf, direct_cursor, direct_marks = code_state()
-  eq(
-    vim.fn.fnamemodify(vim.api.nvim_buf_get_name(assert(direct_buf)), ":t"),
-    "a.ts",
-    "direct completion jumps the code to the first step file"
-  )
-  eq(direct_cursor[1], 1, "direct completion lands the code on the first step line")
-  eq(#direct_marks, 1, "direct completion selects the first step in the code")
-  ar._command({ "close" })
-  vim.fn.delete(direct_bin, "rf")
-  vim.fn.delete(direct_dir, "rf")
+  -- Direct-agent tests spawn POSIX shell-script fakes; off Windows only,
+  -- same as the delivery tests above.
+  local function direct_agent_tests()
+    -- a direct agent reports completion only after writing the tour: the
+    -- modal hides and the tour loads on completion, watcher baseline aside.
+    local direct_dir = vim.fn.tempname()
+    vim.fn.mkdir(direct_dir, "p")
+    vim.fn.writefile({ "x" }, direct_dir .. "/a.ts")
+    local direct_bin = vim.fn.tempname()
+    vim.fn.mkdir(direct_bin, "p")
+    local direct_script = direct_bin .. "/opencode"
+    vim.fn.writefile({
+      "#!/bin/sh",
+      "cat >/dev/null",
+      "cat > " .. direct_dir .. "/.debrief.json <<'EOF'",
+      '{"title":"Direct tour","steps":[{"file":"a.ts","line":1,"why":"Written by the direct agent."}]}',
+      "EOF",
+      "exit 0",
+    }, direct_script)
+    vim.fn.setfperm(direct_script, "rwxr-xr-x")
+    local direct_orig_path = vim.env.PATH
+    vim.env.PATH = direct_bin .. ":" .. direct_orig_path
+    ar.setup({ path = direct_dir .. "/.debrief.json", agent = { tool = "opencode" } })
+    vim.cmd("edit " .. dir .. "/b.ts")
+    ar.request()
+    eq(pending_visible(), true, "direct request shows the waiting modal while running")
+    local direct_loaded = vim.wait(5000, function()
+      local current_tour = ar.tour()
+      return current_tour ~= nil and current_tour.title == "Direct tour"
+    end, 50)
+    vim.env.PATH = direct_orig_path
+    eq(direct_loaded, true, "direct completion loads the written tour")
+    eq(pending_visible(), false, "direct completion hides the waiting modal")
+    eq(hud_visible(), true, "direct completion opens the HUD")
+    eq(focused_float(), true, "direct completion focuses the HUD")
+    local direct_buf, direct_cursor, direct_marks = code_state()
+    eq(
+      vim.fn.fnamemodify(vim.api.nvim_buf_get_name(assert(direct_buf)), ":t"),
+      "a.ts",
+      "direct completion jumps the code to the first step file"
+    )
+    eq(direct_cursor[1], 1, "direct completion lands the code on the first step line")
+    eq(#direct_marks, 1, "direct completion selects the first step in the code")
+    ar._command({ "close" })
+    vim.fn.delete(direct_bin, "rf")
+    vim.fn.delete(direct_dir, "rf")
 
-  -- a slow direct agent cancelled mid-run (toggle, then close) must not load,
-  -- watch, or open anything once it finally exits.
-  local cancel_dir = vim.fn.tempname()
-  vim.fn.mkdir(cancel_dir, "p")
-  vim.fn.writefile({ "x" }, cancel_dir .. "/a.ts")
-  local cancel_bin = vim.fn.tempname()
-  vim.fn.mkdir(cancel_bin, "p")
-  local cancel_script = cancel_bin .. "/opencode"
-  vim.fn.writefile({
-    "#!/bin/sh",
-    "cat >/dev/null",
-    "sleep 1",
-    "cat > " .. cancel_dir .. "/.debrief.json <<'EOF'",
-    '{"title":"Late tour","steps":[{"file":"a.ts","line":1,"why":"Written after cancel."}]}',
-    "EOF",
-    "exit 0",
-  }, cancel_script)
-  vim.fn.setfperm(cancel_script, "rwxr-xr-x")
-  local cancel_orig_path = vim.env.PATH
-  vim.env.PATH = cancel_bin .. ":" .. cancel_orig_path
-  ar.setup({ path = cancel_dir .. "/.debrief.json", agent = { tool = "opencode" } })
-  ar._command({ "close" })
-  ar.request()
-  eq(pending_visible(), true, "running direct request shows the waiting modal")
-  eq(ar.toggle(), false, "toggle cancels a running direct request")
-  local late_loaded = vim.wait(2500, function()
-    return ar.tour() ~= nil
-  end, 50)
-  eq(late_loaded, false, "toggle-cancelled direct completion loads nothing")
-  eq(hud_visible(), false, "toggle-cancelled direct completion opens nothing")
+    -- a slow direct agent cancelled mid-run (toggle, then close) must not load,
+    -- watch, or open anything once it finally exits.
+    local cancel_dir = vim.fn.tempname()
+    vim.fn.mkdir(cancel_dir, "p")
+    vim.fn.writefile({ "x" }, cancel_dir .. "/a.ts")
+    local cancel_bin = vim.fn.tempname()
+    vim.fn.mkdir(cancel_bin, "p")
+    local cancel_script = cancel_bin .. "/opencode"
+    vim.fn.writefile({
+      "#!/bin/sh",
+      "cat >/dev/null",
+      "sleep 1",
+      "cat > " .. cancel_dir .. "/.debrief.json <<'EOF'",
+      '{"title":"Late tour","steps":[{"file":"a.ts","line":1,"why":"Written after cancel."}]}',
+      "EOF",
+      "exit 0",
+    }, cancel_script)
+    vim.fn.setfperm(cancel_script, "rwxr-xr-x")
+    local cancel_orig_path = vim.env.PATH
+    vim.env.PATH = cancel_bin .. ":" .. cancel_orig_path
+    ar.setup({ path = cancel_dir .. "/.debrief.json", agent = { tool = "opencode" } })
+    ar._command({ "close" })
+    ar.request()
+    eq(pending_visible(), true, "running direct request shows the waiting modal")
+    eq(ar.toggle(), false, "toggle cancels a running direct request")
+    local late_loaded = vim.wait(2500, function()
+      return ar.tour() ~= nil
+    end, 50)
+    eq(late_loaded, false, "toggle-cancelled direct completion loads nothing")
+    eq(hud_visible(), false, "toggle-cancelled direct completion opens nothing")
 
-  ar.request()
-  eq(pending_visible(), true, "second running request shows the waiting modal")
-  ar.close()
-  local late_loaded2 = vim.wait(2500, function()
-    return ar.tour() ~= nil
-  end, 50)
-  vim.env.PATH = cancel_orig_path
-  eq(late_loaded2, false, "close-cancelled direct completion loads nothing")
-  eq(hud_visible(), false, "close-cancelled direct completion opens nothing")
-  vim.fn.delete(cancel_bin, "rf")
-  vim.fn.delete(cancel_dir, "rf")
+    ar.request()
+    eq(pending_visible(), true, "second running request shows the waiting modal")
+    ar.close()
+    local late_loaded2 = vim.wait(2500, function()
+      return ar.tour() ~= nil
+    end, 50)
+    vim.env.PATH = cancel_orig_path
+    eq(late_loaded2, false, "close-cancelled direct completion loads nothing")
+    eq(hud_visible(), false, "close-cancelled direct completion opens nothing")
+    vim.fn.delete(cancel_bin, "rf")
+    vim.fn.delete(cancel_dir, "rf")
+  end
+  if vim.fn.has("win32") == 0 then
+    direct_agent_tests()
+  end
 
   -- the user command itself: `load` takes its path argument, bare opens.
   vim.cmd("Debrief load " .. dir .. "/.debrief.json")
