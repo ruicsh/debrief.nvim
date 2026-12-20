@@ -25,10 +25,13 @@ local configured_path
 ---@param path string
 ---@return boolean
 local function is_abs(path)
-  if vim.fs.isabs then
-    return vim.fs.isabs(path)
-  end
-  return path:sub(1, 1) == "/" or path:match("^%a:[/\\]") ~= nil or path:sub(1, 2) == "\\\\"
+  -- Not `vim.fs.isabs`: it rejects leading-slash paths on Windows, where a
+  -- configured path or step starting with `/` or `\` is rooted, not
+  -- repository-relative.
+  local rooted = path:sub(1, 1) == "/" or path:sub(1, 1) == "\\"
+  local drive = path:match("^%a:[/\\]") ~= nil
+  local unc = path:sub(1, 2) == "\\\\"
+  return rooted or drive or unc
 end
 
 ---Record the tour file location option: absolute, or relative to the git root.
