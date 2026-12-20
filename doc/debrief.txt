@@ -1,0 +1,227 @@
+*debrief.txt* Guided walkthroughs of a coding agent's round
+
+INTRODUCTION                                    *debrief*
+
+debrief.nvim shows an agent-written debrief of its changes in a floating
+HUD: ordered `file:line` waypoints (entry point -> core logic ->
+supporting -> tests), each with a one-sentence `why`. Walk them with
+`]t` / `[t`; each step's lines stay highlighted in the code. No
+global keymaps are installed; map e.g. `]t` / `[t` to `:Debrief
+next` / `prev` yourself (see |debrief-install|). The HUD buffer gets
+its own keys (see |debrief-keys|).
+
+INSTALL                                         *debrief-install*
+
+Example (lazy.nvim). No global keymaps are installed; map the
+commands yourself. The HUD gets buffer-local keys (see
+|debrief-keys|).
+
+    {
+      "ruicsh/debrief.nvim",
+      keys = {
+        { "<localleader>t", "<cmd>Debrief toggle<cr>", desc = "Toggle" },
+        { "<localleader>T", "<cmd>Debrief request<cr>", desc = "Request" },
+        { "]t", "<cmd>Debrief next<cr>", desc = "Next step" },
+        { "[t", "<cmd>Debrief prev<cr>", desc = "Previous step" },
+      },
+      opts = {},
+    }
+
+USAGE                                             *debrief-usage*
+
+1. Ask. `:Debrief request` prompts the agent to inspect the diff and
+   write the debrief to this repository-and-branch's store file under
+   `stdpath("data")/debrief/`, one waypoint per changed file at
+   minimum, with verified line numbers. Delivery is the
+   custom `request.sink` if set, else the first installed agent CLI
+   (headless, in the background), else the clipboard. The HUD shows
+   a waiting spinner until the debrief arrives.
+2. Walk. `:Debrief load` (or just `:Debrief`) loads the debrief, jumps
+   to step 1, and watches the file for rewrites. `]t` / `[t` step
+   through it, wrapping; closing the HUD keeps the debrief and step.
+
+If the agent runs outside Neovim, put this in `AGENTS.md` /
+`CLAUDE.md` instead of step 1 (see |debrief-format|):
+
+    After finishing a multi-file change, write the debrief to the
+    store path shown by `:Debrief path` (per repo+branch, under
+    `stdpath("data")/debrief/`), copying `timestamp`/`repo`/
+    `branch`/`head` from the `:Debrief prompt` output:
+    {"timestamp": 0, "repo": "abs/repo", "branch": "main",
+     "head": "abc1234", "title": "...", "summary": "...",
+     "steps": [{"file": "repo/relative/path", "line": 1,
+     "end_line": 2, "why": "one sentence"}]}
+    Order steps logically, verify every line number, and cover
+    every file you changed.
+
+OPTIONS                                       *debrief-options*
+
+    opts = {
+      path = nil,               -- debrief file: nil = per-(repo, branch) store
+                                -- under stdpath("data")/debrief/; a string is
+                                -- absolute or git-root-relative (~ expanded)
+      silent = false,           -- mute info/warning messages; errors still show
+      hud = {                   -- floating HUD window
+        position = "top_right", -- corner: top_right|top_left|bottom_right|
+                                -- bottom_left
+        width = 0.42,           -- fraction of the editor width
+        border = "rounded",     -- any border nvim_open_win accepts
+                                -- (string or table)
+      },
+      agent = {                 -- direct agent CLI for :Debrief request,
+                                -- spawned headless in a fresh session
+        tool = nil,             -- opencode|claude|codex|copilot|gemini;
+                                -- nil = first installed
+        model = nil,            -- passed as the CLI's --model flag;
+                                -- nil = CLI's configured default
+      },
+      request = {               -- custom delivery for :Debrief request;
+                                -- overrides agent when set
+        sink = nil,             -- fn(prompt, done): done()/done(true) =
+                                -- delivered, done(false, err) or throwing
+                                -- = failed; may be async
+      },
+    }
+
+Unknown keys warn by dotted name. Mistyped options warn by name and
+are ignored, falling back to the default: `hud` must be a table with
+a corner `position`, a `width` in (0, 1), and a string/table
+`border`; `agent`/`sidekick` must be tables with string `tool`/
+`model`; `request.sink` must be a function; `silent` must be a
+boolean; a non-string `path` warns by name. A failed delivery
+(sink failure or throw, unknown `tool`, its CLI missing from PATH,
+or nonzero exit) errors with no clipboard fallback; with no sink,
+no `tool` set, and no supported CLI installed, the prompt goes to
+the clipboard instead.
+
+COMMANDS                                      *debrief-commands*
+
+:Debrief [open]      Open the HUD at the current step and focus it;
+                     with no debrief loaded, load the configured path
+                     first (step 1, focus stays in the code).
+:Debrief toggle      Toggle the HUD (keeps debrief, step, and watch);
+                     loads when no debrief is in hand; cancels a
+                     pending request.
+:Debrief load [path] Load a debrief, jump to step 1, watch for rewrites.
+                     Explicit paths resolve from the current
+                     directory (`~` expanded); the default is this
+                     branch's store file, falling back to a legacy
+                     `.debrief.json` at the git root.
+:Debrief next/prev   Next / previous step (wraps). :Debrief first/last
+                     jump to the ends. With no debrief, warn and do
+                     nothing.
+:Debrief request     Ask the agent for a debrief (sink, headless CLI, or
+                     clipboard) and watch for its file. Watching
+                     starts on successful delivery; the HUD shows a
+                     waiting spinner, then opens on arrival. Toggle
+                     or close while in flight cancels the request;
+                     a late reply is ignored.
+:Debrief prompt      Copy the debrief prompt to the clipboard (in a git
+                     repo it includes a capped changed-file list).
+:Debrief path        Show the loaded (or configured) debrief path.
+:Debrief close       Hide the HUD, forget the debrief, stop watching.
+
+Unknown subcommands warn and list the valid ones. Subcommand names
+complete; after `load`, paths complete as files.
+
+HUD KEYS                                      *debrief-keys*
+
+Buffer-local, while the HUD holds focus: `]t`/`j`, `[t`/`k` next/prev;
+`gg`/`G` first/last; `<CR>` jump into the code and hide the HUD (block
+stays highlighted); `q`/`<Esc>` hide (debrief and step stay loaded,
+highlight clears). Walking returns focus to the HUD.
+
+The title reads `title (step/total)`; the body lists each step as
+`N. file:line[-end_line]` plus its indented `why`, current block
+highlighted. Height grows with the debrief, capped at 60% of the
+editor. A jump lands in the opening window if still valid, else the
+first normal window in the tab, else a new split — never the HUD.
+A missing step file warns, advances the HUD, and leaves the cursor.
+
+DEBRIEF FORMAT                                *debrief-format*
+
+    {
+      "timestamp": 1730000000,
+      "repo": "/abs/repo/root",
+      "branch": "feat/auth",
+      "head": "abc1234",
+      "title": "short name for this round",
+      "summary": "one or two sentences on the whole round",
+      "steps": [
+        { "file": "src/api.ts", "line": 42, "end_line": 57,
+          "why": "Entry point: validate the session before routing." }
+      ]
+    }
+
+`steps` must be non-empty; each step needs `file` and non-blank
+`why`. `line` defaults to 1, `end_line` is optional, `title` to
+`Debrief`; `summary` is kept on the debrief but not rendered.
+`timestamp` (epoch seconds), `repo`, `branch`, and `head` (short
+HEAD; `HEAD` alias accepted) name the state the lines refer to.
+Step paths resolve against the stored `repo` root when present
+(a stored debrief loaded from its own repo resolves against the
+current repo root instead), else the debrief file's directory. Bare
+arrays, aliases (`path`, `lnum`/`start_line`, `endLine`/
+`last_line`, `text`/`explanation`/`description`/`summary`/`title`),
+and numeric-string lines are accepted; values below 1 clamp to 1,
+an `end_line` before `line` clamps to `line`, and a jump past the
+file end clamps to the last line.
+
+A malformed debrief fails the whole load, naming the offending step or
+path. While watching, an invalid rewrite warns and keeps the old
+debrief; a valid one reloads in place, keeping the current step.
+
+HIGHLIGHT GROUPS                               *debrief-highlights*
+
+Group             Where                   Default
+----------------  ----------------------  ------------------------------
+`DebriefLine`     Current step's lines    Background-only from `Visual`;
+                  in the code             syntax foregrounds preserved
+`DebriefCurrent`  Current step's block    Same spec as `DebriefLine`
+                  in the HUD
+`DebriefHudCursor`                        `DebriefCurrent` colours (unset
+                  Cursor while the HUD    sides from `Normal`), so the
+                  is focused              cursor merges into the row
+`DebriefTitle`    HUD window title        Links to `Function`
+`DebriefTitleDim` HUD window title        Links to `Comment`
+                  while unfocused
+
+The other groups use `default = true` and re-derive on
+|ColorScheme|, so define any of them yourself (before `setup()`)
+to override it. `DebriefHudCursor` is the exception: it is derived
+from `DebriefCurrent` (re-derived whenever the HUD takes focus):
+
+    vim.api.nvim_set_hl(0, "DebriefTitle", { link = "String" })
+
+REQUIREMENTS                                *debrief-requirements*
+
+Neovim >= 0.10. git is optional: without it, the default store keys
+off the current directory and relative explicit paths resolve
+against it. For `:Debrief request`, one
+agent CLI is enough (`opencode`, `claude`, `codex`, `copilot`, or
+`gemini`, run headless), or a custom `request.sink`; with neither,
+the prompt goes to the clipboard.
+
+LUA API                                          *debrief-api*
+
+    require("debrief").setup(opts)  -- see |debrief-options|
+    require("debrief").load(path?)  -- boolean; step 1, watch
+    require("debrief").open()       -- boolean; load or focus HUD
+    require("debrief").request()    -- ask agent; watch on delivery
+    require("debrief").close()      -- hide, forget debrief, stop watching
+    require("debrief").toggle()     -- boolean (visible after)
+    require("debrief").next()/.prev() -- boolean; wrapped walk
+    require("debrief").tour()       -- loaded debrief or nil
+    require("debrief").current()    -- 1-based step; 1 if none
+
+Debrief: `{ title, summary?, steps, path, root, timestamp?, repo,
+branch?, head? }`; step:
+`{ file, abs_path, line, end_line?, why }`. `first`/`last` are
+`:Debrief` subcommands only.
+
+HEALTH                                      *debrief-health*
+
+`:checkhealth debrief` reports the Neovim version (error below
+0.10), git availability (warning if missing), and where
+`:Debrief request` delivers: sink, agent CLI, or clipboard (a
+configured CLI missing from PATH warns by name).
