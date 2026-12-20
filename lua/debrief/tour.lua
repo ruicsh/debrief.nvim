@@ -112,6 +112,45 @@ function M.meta(root)
   return { timestamp = os.time(), repo = root, branch = branch, head = head }
 end
 
+---Why `t` no longer describes `t.root`, or nil when it still does. A tour
+---names the branch and short HEAD it was written against; either moving
+---means its line numbers may point at different code. A dimension git
+---cannot answer (detached HEAD, unborn branch, no git) is skipped, never
+---guessed at.
+---@param t DebriefTour
+---@return string|nil
+function M.stale_reason(t)
+  if t.branch then
+    local branch = M.branch_of(t.root)
+    if branch and branch ~= t.branch then
+      return string.format("branch changed (%s -> %s)", t.branch, branch)
+    end
+  end
+  if t.head then
+    local head = M.head_of(t.root)
+    if head and head ~= t.head then
+      return string.format("head changed (%s -> %s)", t.head, head)
+    end
+  end
+  return nil
+end
+
+---Step indices whose files no longer exist, so a load can say so up front
+---instead of warning one jump at a time.
+---@param t DebriefTour
+---@return table<number, boolean> missing 1-based step indices
+---@return integer count
+function M.missing_steps(t)
+  local missing, count = {}, 0
+  for i, step in ipairs(t.steps) do
+    if vim.fn.filereadable(step.abs_path) == 0 then
+      missing[i] = true
+      count = count + 1
+    end
+  end
+  return missing, count
+end
+
 ---Per-(repository, branch) tour file under the data dir, mirroring
 ---revoir.nvim's store: `<hash>-<branch>.json`, so tours written on different
 ---branches never overwrite or squash into each other the way a single

@@ -204,7 +204,16 @@ function M.load(path)
     return false
   end
   watched_content = read_raw(target)
-  hud.set_tour(tour)
+  local status = hud.set_tour(tour)
+  if status.stale then
+    notify("Debrief may be stale: " .. status.stale .. " at " .. target, vim.log.levels.WARN)
+  end
+  if status.missing_count > 0 then
+    notify(
+      string.format("Debrief has %d missing step file(s) at %s", status.missing_count, target),
+      vim.log.levels.WARN
+    )
+  end
   start_watch(target, root)
   hud.goto_index(1)
   hud.open({ focus = false })
@@ -223,52 +232,73 @@ function M.open()
   return hud.open({ focus = true })
 end
 
+---Settle a delivered request at `path`: start watching it, and when the
+---delivery already ran to completion (`completed`, or a content change
+---since the request began — a plain-`done(true)` sink that wrote first)
+---load the written tour and focus the HUD. The watcher baseline would
+---otherwise swallow a file written before `start_watch` read it.
+---@param path string
+---@param completed boolean
+---@param baseline string|nil tour file content when the request began
+local function settle_delivery(path, completed, baseline)
+  local pre_content = watched_content
+  start_watch(path, store_root(path))
+  local content = read_raw(path)
+  if not completed and content ~= nil and content ~= baseline then
+    completed = true
+  end
+  if not completed then
+    pending_prev_watch = nil
+    return
+  end
+  if content == nil then
+    notify("Agent finished but wrote no debrief at " .. path, vim.log.levels.ERROR)
+    hud.clear_pending()
+    restore_prev_watch()
+    return
+  end
+  local current = hud.tour()
+  local already = pre_content ~= nil and pre_content == content and current ~= nil and current.path == path
+  if already then
+    pending_prev_watch = nil
+    hud.clear_pending()
+    hud.goto_index(hud.index())
+    hud.open({ focus = true })
+    return
+  end
+  watched_content = nil
+  if reload_if_changed(path) then
+    pending_prev_watch = nil
+    notify("Debrief updated", vim.log.levels.INFO)
+    hud.goto_index(hud.index())
+    hud.open({ focus = true })
+  else
+    hud.clear_pending()
+    restore_prev_watch()
+  end
+end
+
 ---Ask the agent to write a tour for the current round, then watch for it.
----A direct agent reports `completed` only once it has run to completion —
----the tour file exists already and the watcher's content baseline would
----swallow it — so load it right away, like a watcher arrival, and focus
----the HUD on its step (a watcher arrival for a pending request does the same).
+---A direct agent (or a sink passing `completed` to `done`) reports
+---completion only once it has run to completion — the tour file exists
+---already and the watcher's content baseline would swallow it — so
+---`settle_delivery` loads it right away and focuses the HUD on its step
+---(a watcher arrival for a pending request does the same).
 function M.request()
   request_gen = request_gen + 1
   local gen = request_gen
   pending_prev_watch = { path = watched_path, root = watched_root }
+  -- Path and baseline are read once, before delivery: `watched_content`
+  -- cannot serve as the baseline, as it is nil when no tour is loaded yet
+  -- a previous round's file may sit at the path.
+  local path, root = prompt_mod.context()
+  local baseline = read_raw(path)
   hud.show_pending()
-  prompt_mod.request(function(path, _, completed)
+  prompt_mod.request(path, root, function(delivered_path, _, completed)
     if gen ~= request_gen then
       return
     end
-    local pre_content = watched_content
-    start_watch(path, store_root(path))
-    if not completed then
-      pending_prev_watch = nil
-      return
-    end
-    local content = read_raw(path)
-    if content == nil then
-      notify("Agent finished but wrote no debrief at " .. path, vim.log.levels.ERROR)
-      hud.clear_pending()
-      restore_prev_watch()
-      return
-    end
-    local current = hud.tour()
-    local already = pre_content ~= nil and pre_content == content and current ~= nil and current.path == path
-    if already then
-      pending_prev_watch = nil
-      hud.clear_pending()
-      hud.goto_index(hud.index())
-      hud.open({ focus = true })
-      return
-    end
-    watched_content = nil
-    if reload_if_changed(path) then
-      pending_prev_watch = nil
-      notify("Debrief updated", vim.log.levels.INFO)
-      hud.goto_index(hud.index())
-      hud.open({ focus = true })
-    else
-      hud.clear_pending()
-      restore_prev_watch()
-    end
+    settle_delivery(delivered_path, completed, baseline)
   end, function()
     if gen ~= request_gen then
       return
@@ -281,6 +311,7 @@ end
 ---Close the HUD, forget the tour, and stop watching its file.
 function M.close()
   request_gen = request_gen + 1
+  prompt_mod.cancel()
   pending_prev_watch = nil
   stop_watch()
   hud.close()
@@ -295,6 +326,7 @@ end
 function M.toggle()
   if hud.is_pending() then
     request_gen = request_gen + 1
+    prompt_mod.cancel()
     restore_prev_watch()
     hud.clear_pending()
     return hud.is_open()
@@ -450,19 +482,28 @@ local function check_agent_opts(tbl, name)
     )
     tbl.model = nil
   end
+  if tbl.timeout ~= nil and (type(tbl.timeout) ~= "number" or tbl.timeout <= 0) then
+    notify(
+      string.format("debrief option %s.timeout must be a positive number, got %s", name, tostring(tbl.timeout)),
+      vim.log.levels.WARN
+    )
+    tbl.timeout = nil
+  end
   return tbl
 end
 
 ---Attach debrief to a walkthrough loop: the agent writes a JSON tour of
 ---its round, the HUD walks it in logical order.
----@param opts? { path?: string, silent?: boolean, hud?: DebriefHudOpts, agent?: { tool?: string, model?: string }, sidekick?: { tool?: string, model?: string }, request?: { sink?: DebriefRequestOpts["sink"] } }
+---@param opts? { path?: string, silent?: boolean, hud?: DebriefHudOpts, agent?: { tool?: string, model?: string, timeout?: number }, sidekick?: { tool?: string, model?: string, timeout?: number }, request?: { sink?: DebriefRequestOpts["sink"] } }
 ---`path` is the tour file (absolute, or relative to the git root); unset, the
 ---tour lives in the per-(repository, branch) store under the data dir. `hud`
 ---places the floating HUD. `agent.tool` names the direct headless agent
 ---adapter that receives the tour prompt (nil auto-detects the first
 ---installed one); the old `sidekick.tool` still works as a deprecated
----alias. `request.sink` replaces the direct agent with a function that
----receives the prompt. `silent` mutes info and warnings; errors still show.
+---alias. `agent.timeout` bounds a direct run (default 180 seconds) before
+---the agent is timed out and killed. `request.sink` replaces the direct
+---agent with a function that receives the prompt. `silent` mutes info and
+---warnings; errors still show.
 function M.setup(opts)
   -- plugin/debrief.lua calls setup() with no opts after the user's
   -- config has already called setup(opts); skip it so config is not reset.
@@ -486,8 +527,8 @@ function M.setup(opts)
       unknown
     )
     collect_unknown(opts.hud, { position = true, width = true, border = true }, "hud.", unknown)
-    collect_unknown(opts.agent, { tool = true, model = true }, "agent.", unknown)
-    collect_unknown(opts.sidekick, { tool = true, model = true }, "sidekick.", unknown)
+    collect_unknown(opts.agent, { tool = true, model = true, timeout = true }, "agent.", unknown)
+    collect_unknown(opts.sidekick, { tool = true, model = true, timeout = true }, "sidekick.", unknown)
     collect_unknown(opts.request, { sink = true }, "request.", unknown)
     table.sort(unknown)
     if #unknown > 0 then
@@ -554,6 +595,7 @@ function M.setup(opts)
   prompt_mod.setup({
     agent = opts and ((opts.agent and opts.agent.tool) or (opts.sidekick and opts.sidekick.tool)),
     model = opts and ((opts.agent and opts.agent.model) or (opts.sidekick and opts.sidekick.model)),
+    timeout = opts and ((opts.agent and opts.agent.timeout) or (opts.sidekick and opts.sidekick.timeout)),
     sink = opts and opts.request and opts.request.sink,
   })
 

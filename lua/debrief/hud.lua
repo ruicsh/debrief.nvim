@@ -1,6 +1,7 @@
 local M = {}
 
 local notify = require("debrief.notify").notify
+local tour_mod = require("debrief.tour")
 
 ---@class DebriefHudOpts
 ---@field position? "top_right"|"top_left"|"bottom_right"|"bottom_left"
@@ -18,6 +19,17 @@ local config = { position = "top_right", width = 0.42, border = "rounded" }
 ---@type DebriefTour|nil
 local tour
 local index = 1
+---Steps of the loaded tour whose files are gone, and why the tour may no
+---longer describe the code; both recomputed in `set_tour`.
+---@type table<number, boolean>
+local missing = {}
+local missing_count = 0
+---@type string|nil
+local stale_reason
+---Memo of the last tour meta `stale_reason` was computed for (root, branch,
+---head), so watcher rewrites of the same tour skip the `git` subprocesses.
+---@type string
+local stale_key = ""
 ---True while a tour request is in flight: the HUD shows the waiting state
 ---instead of the tour (which `set_tour` replaces it with on arrival).
 local pending = false
@@ -117,14 +129,23 @@ local function restore_hud_cursor()
 end
 
 ---Window title text for the current state: the waiting label while a
----request is pending, else the tour title with the step count.
+---request is pending, else the tour title with the step count, plus
+---`· stale` / `· N missing` badges when the loaded tour has gone stale
+---or lost step files.
 ---@return string
 local function title_text()
   if pending then
     return " Waiting… "
   end
   if tour then
-    return string.format(" %s (%d/%d) ", tour.title, index, #tour.steps)
+    local text = string.format(" %s (%d/%d)", tour.title, index, #tour.steps)
+    if stale_reason then
+      text = text .. " · stale"
+    end
+    if missing_count > 0 then
+      text = text .. string.format(" · %d missing", missing_count)
+    end
+    return text .. " "
   end
   return ""
 end
@@ -230,6 +251,31 @@ local function wrap(text, width)
   return out
 end
 
+---Truncate `text` to at most `width` display columns, ending in "..."
+---when cut. Display-width aware: byte slicing (`sub`) can split a
+---multibyte character and overstates the width of wide ones.
+---@param text string
+---@param width number
+---@return string
+local function truncate(text, width)
+  if vim.fn.strdisplaywidth(text) <= width then
+    return text
+  end
+  local budget = math.max(1, math.floor(width - 3))
+  local used = 0
+  local out = {}
+  for i = 0, vim.fn.strlen(text) - 1 do
+    local ch = vim.fn.strcharpart(text, i, 1)
+    local w = vim.fn.strdisplaywidth(ch)
+    if used + w > budget then
+      break
+    end
+    table.insert(out, ch)
+    used = used + w
+  end
+  return table.concat(out) .. "..."
+end
+
 ---Display lines for `t` at `width` columns, plus the 1-based row range each
 ---step occupies. Padded by one blank row top and bottom and one column
 ---left and right inside the border (the right column is left blank by
@@ -237,21 +283,42 @@ end
 ---the layout without a window.
 ---@param t DebriefTour
 ---@param width number
+---@param missing_steps? table<number, boolean> step indices whose files are gone
 ---@return string[] lines
 ---@return { first: number, last: number }[] ranges
-function M._lines(t, width)
+function M._lines(t, width, missing_steps)
   local lines, ranges = { "" }, {}
+  -- The summary heads the tour, capped at three lines so a verbose agent
+  -- cannot push the steps below the HUD's height cap.
+  if t.summary and t.summary:match("%S") then
+    local wrapped = wrap(t.summary, math.max(10, width - 3))
+    local shown = 0
+    for _, text in ipairs(wrapped) do
+      shown = shown + 1
+      if shown > 3 then
+        break
+      end
+      -- The capped last line ends in "..."; every line is also cut to the
+      -- display width (a no-op for lines `wrap` already fitted, and the
+      -- only guard for a multibyte word `wrap` kept whole).
+      local budget = math.max(1, math.floor(width - 3))
+      if shown == 3 and #wrapped > 3 then
+        text = truncate(text .. "...", budget)
+      else
+        text = truncate(text, budget)
+      end
+      table.insert(lines, "  " .. text)
+    end
+    table.insert(lines, "")
+  end
   -- 1 left pad + 1 right pad on top of the 3-space indent `why` had before.
   local why_width = math.max(10, width - 5)
   for i, step in ipairs(t.steps) do
     local range = step.end_line and step.end_line ~= step.line and ("-" .. step.end_line) or ""
-    local loc = " " .. string.format("%d. %s:%d%s", i, step.file, step.line, range)
-    if #loc > width then
-      local cut = math.floor(width) - 3
-      if cut < 1 then
-        cut = 1
-      end
-      loc = loc:sub(1, cut) .. "..."
+    local pad = missing_steps and missing_steps[i] and "!" or " "
+    local loc = pad .. string.format("%d. %s:%d%s", i, step.file, step.line, range)
+    if vim.fn.strdisplaywidth(loc) > width then
+      loc = truncate(loc, math.floor(width))
     end
     table.insert(lines, loc)
     local first = #lines
@@ -343,7 +410,7 @@ local function paint()
   local cur
   if tour and not pending then
     local ranges
-    lines, ranges = M._lines(tour, width)
+    lines, ranges = M._lines(tour, width, missing)
     cur = ranges[index]
   else
     lines = M._pending_lines(width)
@@ -378,7 +445,7 @@ local function redraw()
   local width = vim.api.nvim_win_get_width(win)
   local lines
   if tour and not pending then
-    lines = M._lines(tour, width)
+    lines = M._lines(tour, width, missing)
   else
     lines = M._pending_lines(width)
   end
@@ -532,16 +599,24 @@ end
 
 ---@param t DebriefTour
 ---@param opts? { keep_index?: boolean }
+---@return { stale: string|nil, missing: table<number, boolean>, missing_count: integer }
 function M.set_tour(t, opts)
   pending = false
   stop_spinner()
   tour = t
+  missing, missing_count = tour_mod.missing_steps(t)
+  local key = t.root .. "\31" .. (t.branch or "") .. "\31" .. (t.head or "")
+  if key ~= stale_key then
+    stale_key = key
+    stale_reason = tour_mod.stale_reason(t)
+  end
   if opts and opts.keep_index then
     index = math.floor(math.max(1, math.min(index, #t.steps)))
   else
     index = 1
   end
   redraw()
+  return { stale = stale_reason, missing = missing, missing_count = missing_count }
 end
 
 ---Buffer-local keys for the HUD. `]t`/`[t` walk from inside the HUD just as
@@ -617,7 +692,7 @@ function M.open(opts)
   end
   local lines
   if tour and not pending then
-    lines = M._lines(tour, hud_width())
+    lines = M._lines(tour, hud_width(), missing)
   else
     lines = M._pending_lines(hud_width())
   end
@@ -710,6 +785,7 @@ function M.close()
   M.hide()
   tour = nil
   index = 1
+  missing, missing_count, stale_reason, stale_key = {}, 0, nil, ""
 end
 
 return M

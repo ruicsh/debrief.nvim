@@ -48,14 +48,15 @@ opts = {
   agent = { -- direct agent CLI for :Debrief request, spawned headless in a fresh session
     tool = nil,  -- "opencode"|"claude"|"codex"|"copilot"|"gemini"; nil = first installed
     model = nil, -- passed as the CLI's --model flag; nil = CLI's configured default
+    timeout = nil, -- seconds a direct agent may run before it is timed out and killed; nil = 180
   },
   request = { -- custom delivery for :Debrief request; overrides agent when set
-    sink = nil, -- fn(prompt, done): done()/done(true) = delivered, done(false, err) or throwing = failed; may be async
+    sink = nil, -- fn(prompt, done): done()/done(true) = delivered, done(false, err) or throwing = failed; may be async; done(true, nil, true) = tour file already written (loads at once)
   },
 }
 ```
 
-Unknown option keys warn by dotted name. Mistyped options warn by name and are ignored, falling back to the default: `hud` must be a table with a corner `position`, a `width` in (0, 1), and a string/table `border`; `agent`/`sidekick` must be tables with string `tool`/`model`; `request.sink` must be a function; `silent` must be a boolean; a non-string `path` warns by name. A failed delivery (sink reporting failure or throwing, unknown `tool`, its CLI missing from PATH, or nonzero exit) errors with no clipboard fallback; with no sink, no `tool` set, and no supported CLI installed, the prompt is copied to the clipboard instead.
+Unknown option keys warn by dotted name. Mistyped options warn by name and are ignored, falling back to the default: `hud` must be a table with a corner `position`, a `width` in (0, 1), and a string/table `border`; `agent`/`sidekick` must be tables with string `tool`/`model` and a positive-number `timeout`; `request.sink` must be a function; `silent` must be a boolean; a non-string `path` warns by name. A failed delivery (sink reporting failure or throwing, unknown `tool`, its CLI missing from PATH, nonzero exit — reported with the agent's stderr tail — or exceeding `agent.timeout`) errors with no clipboard fallback; with no sink, no `tool` set, and no supported CLI installed, the prompt is copied to the clipboard instead.
 
 ## Commands
 
@@ -66,7 +67,7 @@ Unknown option keys warn by dotted name. Mistyped options warn by name and are i
 | `:Debrief load [path]` | Load a debrief, jump to step 1, start watching (explicit path resolves from the current directory, `~` expanded; the default is this branch's store file, falling back to a legacy `.debrief.json` at the git root) |
 | `:Debrief next` / `prev` | Next / previous step (wraps) |
 | `:Debrief first` / `last` | First / last step |
-| `:Debrief request` | Ask the agent for a debrief; watch for its file once delivery succeeds (HUD waits with a spinner, then opens on arrival). Toggle or close while a request is in flight cancels it; a late reply is ignored |
+| `:Debrief request` | Ask the agent for a debrief; watch for its file once delivery succeeds (HUD waits with a spinner, then opens on arrival). Toggle or close while a request is in flight cancels it — killing a direct agent CLI outright; a late reply is ignored |
 | `:Debrief prompt` | Copy the debrief prompt to the clipboard (includes a capped changed-file list in a git repo) |
 | `:Debrief path` | Show the loaded (or configured) debrief path |
 | `:Debrief close` | Hide HUD, forget debrief, stop watching |
@@ -75,7 +76,7 @@ Unknown option keys warn by dotted name. Mistyped options warn by name and are i
 
 HUD keys (buffer-local, while the HUD holds focus): `]t`/`j`, `[t`/`k` next/prev; `gg`/`G` first/last; `<CR>` jump into the code and hide the HUD (block stays highlighted); `q`/`<Esc>` hide (debrief and step stay loaded, highlight clears). Walking returns focus to the HUD.
 
-The HUD title reads `title (step/total)`; its body lists each step as `N. file:line[-end_line]` with the indented `why`, current block highlighted. Height grows with the debrief, capped at 60% of the editor. A jump lands in the opening window if still valid, else the first normal window in the tab, else a new split — never the HUD itself. A missing step file warns, advances the HUD, and leaves the cursor put.
+The HUD title reads `title (step/total)`; a tour whose stored branch/head no longer match the repo adds `· stale`, and one with missing step files adds `· N missing`. Its body opens with the tour `summary` (capped at three lines) when present, then lists each step as `N. file:line[-end_line]` with the indented `why`, current block highlighted; steps whose files are gone are marked `!`. Height grows with the debrief, capped at 60% of the editor. A jump lands in the opening window if still valid, else the first normal window in the tab, else a new split — never the HUD itself. A missing step file warns, advances the HUD, and leaves the cursor put.
 
 ## Debrief format
 
@@ -94,9 +95,9 @@ The HUD title reads `title (step/total)`; its body lists each step as `N. file:l
 }
 ```
 
-- `steps` (non-empty) is the contract; each step needs `file` and non-blank `why`. `line` defaults to 1, `end_line` is optional, `title` defaults to `Debrief`; `summary` is kept on the debrief object but not rendered. `timestamp` (epoch seconds), `repo`, `branch`, and `head` (short HEAD; `HEAD` alias accepted) name the state the lines refer to and are kept on the debrief object. Step paths resolve against the debrief's stored `repo` when present (when a stored debrief is loaded from its own repository, the current repo root wins instead), else the debrief file's directory; absolute paths are used as written.
+- `steps` (non-empty) is the contract; each step needs `file` and non-blank `why`. `line` defaults to 1, `end_line` is optional, `title` defaults to `Debrief`; `summary` renders at the top of the HUD (capped at three lines). `timestamp` (epoch seconds), `repo`, `branch`, and `head` (short HEAD; `HEAD` alias accepted) name the state the lines refer to and are kept on the debrief object. Step paths resolve against the debrief's stored `repo` when present (when a stored debrief is loaded from its own repository, the current repo root wins instead), else the debrief file's directory; absolute paths are used as written.
 - Lenient parsing: bare step arrays, aliases (`path`, `lnum`/`start_line`, `endLine`/`last_line`, `text`/`explanation`/`description`/`summary`/`title` — first present wins), and numeric-string lines are accepted; values below 1 clamp to 1, and an `end_line` before `line` clamps to `line`. A jump clamps lines past the file end to the last line.
-- A malformed debrief fails the whole load, naming the offending step or path. While watching, an invalid rewrite warns and keeps the old debrief; a valid rewrite reloads in place, clamped, keeping the current step.
+- A malformed debrief fails the whole load, naming the offending step or path. Loading also warns by name when the tour is stale (its stored branch/head differ from the repo's current branch/head) or step files are missing; the HUD badges both. While watching, an invalid rewrite warns and keeps the old debrief; a valid rewrite reloads in place, clamped, keeping the current step.
 
 ## Highlight groups
 

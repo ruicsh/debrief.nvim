@@ -88,14 +88,16 @@ local function main()
   -- indented, ranges per step (offset by the top padding row).
   local lines, ranges = hud._lines(parsed, 40)
   eq(lines[1], "", "hud top padding row")
-  eq(lines[2], " 1. src/api.ts:10-20", "hud location line padded left")
-  local why_line = assert(lines[3])
+  eq(lines[2], "  Session handling moved", "hud renders the summary under the top padding")
+  eq(lines[3], "", "hud separates the summary from the steps")
+  eq(lines[4], " 1. src/api.ts:10-20", "hud location line padded left")
+  local why_line = assert(lines[5])
   contains(why_line, "Entry point validates", "hud why line")
   eq(why_line:sub(1, 4), "    ", "hud why line padded and indented")
   eq(lines[#lines], "", "hud bottom padding row")
   local first_range = assert(ranges[1])
   local second_range = assert(ranges[2])
-  eq(first_range.first, 2, "hud first step starts after the top padding row")
+  eq(first_range.first, 4, "hud first step starts after summary and separator")
   eq(second_range.first > first_range.last, true, "hud second step follows the first")
 
   -- hud lines: a location longer than the width truncates instead of wrapping.
@@ -106,6 +108,54 @@ local function main()
   local long_loc = assert(long_lines[2])
   eq(#long_loc <= 20, true, "hud long location truncated to width")
   contains(long_loc, "...", "hud long location ends with ellipsis")
+
+  -- hud lines: a tour without a summary starts straight at step 1, and a
+  -- long summary is capped instead of pushing every step off the HUD.
+  local bare_lines = hud._lines(bare, 40)
+  eq(bare_lines[2], " 1. a.lua:7", "hud without summary starts at first step")
+  local long_summary = assert(tour_mod.parse({
+    summary = string.rep("word ", 40),
+    steps = { { file = "a.lua", line = 1, why = "Why." } },
+  }, root, "/t.json"))
+  local capped = hud._lines(long_summary, 20)
+  local capped_step_row
+  for i, line in ipairs(capped) do
+    if line:find("1. a.lua:1", 1, true) then
+      capped_step_row = i
+      break
+    end
+  end
+  eq(capped_step_row ~= nil and capped_step_row <= 6, true, "hud caps rendered summary lines")
+  contains(table.concat(capped, "\n"), "...", "hud capped summary ends with ellipsis")
+
+  -- hud lines: a multibyte summary word is cut by display columns, not
+  -- bytes, so no line exceeds the HUD width or splits a character.
+  local wide_summary = assert(tour_mod.parse({
+    summary = string.rep("é", 30),
+    steps = { { file = "a.lua", line = 1, why = "Why." } },
+  }, root, "/t.json"))
+  local wide_lines = hud._lines(wide_summary, 20)
+  local wide_ok = false
+  for _, line in ipairs(wide_lines) do
+    if line:find("...", 1, true) or line:find("é", 1, true) then
+      wide_ok = vim.fn.strdisplaywidth(line) <= 20
+    end
+  end
+  eq(wide_ok, true, "hud truncates multibyte summary by display width")
+
+  -- hud lines + missing check: a missing step file is marked in the HUD
+  -- and reported by index, without failing the load.
+  local missing_lines = hud._lines(parsed, 40, { [2] = true })
+  local marked_missing = false
+  for _, line in ipairs(missing_lines) do
+    if line:find("2. src/auth.ts:3", 1, true) then
+      marked_missing = line:sub(1, 1) == "!"
+    end
+  end
+  eq(marked_missing, true, "hud marks a missing step with !")
+  local missing_set, missing_count = tour_mod.missing_steps(parsed)
+  eq(missing_count, 2, "missing check counts files that do not exist")
+  eq(missing_set[1], true, "missing check names the missing step index")
 
   -- pending lines: the spinner glyph advances with the frame.
   local pending_first = table.concat(hud._pending_lines(60, 1), "\n")
@@ -147,6 +197,29 @@ local function main()
     "init",
   })
   local short_head = assert(tour_mod.head_of(store_root))
+  local function stamped_tour(branch, head)
+    return assert(tour_mod.parse({
+      branch = branch,
+      head = head,
+      steps = { { file = "a.lua", line = 1, why = "Stamped step." } },
+    }, store_root, store_root .. "/t.json"))
+  end
+  local live_branch = assert(tour_mod.branch_of(store_root))
+  eq(
+    tour_mod.stale_reason(stamped_tour(live_branch, short_head)),
+    nil,
+    "stale check passes a tour naming this branch and head"
+  )
+  contains(
+    tour_mod.stale_reason(stamped_tour(live_branch, "0000000")) or "",
+    "head changed",
+    "stale check names a moved head"
+  )
+  contains(
+    tour_mod.stale_reason(stamped_tour("other-branch", short_head)) or "",
+    "branch changed",
+    "stale check names a changed branch"
+  )
   run_git({ "git", "-C", store_root, "checkout", "-q", "--detach", "HEAD" })
   local detached_path = tour_mod.default_path(store_repo)
   local detached_suffix = "-detached-" .. short_head .. ".json"
@@ -216,6 +289,76 @@ local function main()
     eq(delivered, false, "nonzero agent exit reported as failure")
     contains(deliver_err or "", "code 3", "agent failure keeps exit code")
 
+    -- deliver: stderr rides along on a nonzero exit, so a failed agent is
+    -- debuggable instead of just a number.
+    fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\necho 'boom details' >&2\nexit 3")
+    prompt_mod.setup({ agent = "opencode" })
+    local tail_delivered, tail_err
+    prompt_mod.deliver("x", function(sent_ok, sent_err)
+      tail_delivered, tail_err = sent_ok, sent_err
+    end, fakebin)
+    eq(
+      vim.wait(3000, function()
+        return tail_delivered ~= nil
+      end, 50),
+      true,
+      "stderr agent reports back"
+    )
+    eq(tail_delivered, false, "stderr agent exit reported as failure")
+    contains(tail_err or "", "boom details", "agent failure carries the stderr tail")
+
+    -- deliver: an agent outliving its timeout is timed out and killed,
+    -- not left running to finish (and touch its marker) in the background.
+    local slow_marker = fakebin .. "/slow_done.txt"
+    fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nsleep 5\ntouch " .. slow_marker)
+    prompt_mod.setup({ agent = "opencode", timeout = 1 })
+    local slow_delivered, slow_err
+    prompt_mod.deliver("x", function(sent_ok, sent_err)
+      slow_delivered, slow_err = sent_ok, sent_err
+    end, fakebin)
+    eq(
+      vim.wait(3000, function()
+        return slow_delivered ~= nil
+      end, 50),
+      true,
+      "slow agent reports back at its timeout"
+    )
+    prompt_mod.setup({ agent = "opencode" })
+    eq(slow_delivered, false, "timed-out agent reported as failure")
+    contains(slow_err or "", "timed out", "timeout error says why")
+    eq(vim.fn.filereadable(slow_marker), 0, "timed-out agent was killed before finishing")
+
+    -- an agent ignoring SIGTERM must not wedge the next delivery: the
+    -- timeout settles the session before stopping the process.
+    fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\ntrap '' TERM\nsleep 5\nexit 0")
+    prompt_mod.setup({ agent = "opencode", timeout = 1 })
+    local stubborn_delivered, stubborn_err
+    prompt_mod.deliver("x", function(sent_ok, sent_err)
+      stubborn_delivered, stubborn_err = sent_ok, sent_err
+    end, fakebin)
+    eq(
+      vim.wait(3000, function()
+        return stubborn_delivered ~= nil
+      end, 50),
+      true,
+      "SIGTERM-ignoring agent reports at its timeout"
+    )
+    contains(stubborn_err or "", "timed out", "SIGTERM-ignoring agent reported as timed out")
+    fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nexit 0")
+    prompt_mod.setup({ agent = "opencode" })
+    local after_delivered
+    prompt_mod.deliver("x", function(sent_ok)
+      after_delivered = sent_ok
+    end, fakebin)
+    eq(
+      vim.wait(3000, function()
+        return after_delivered ~= nil
+      end, 50),
+      true,
+      "delivery after stubborn timeout reports back"
+    )
+    eq(after_delivered, true, "delivery after stubborn timeout succeeds")
+
     -- deliver/request: a successful run is silent, reports completion (the
     -- tour file exists by then), and still hands off to watch.
     fake_agent("opencode", "#!/bin/sh\ncat > " .. fake_seen .. "\nprintf 'agent output\\n'\nexit 0")
@@ -225,7 +368,8 @@ local function main()
       table.insert(notified, msg)
     end
     local requested_path, requested_completed
-    prompt_mod.request(function(path, _, completed)
+    local request_path, request_root = prompt_mod.context()
+    prompt_mod.request(request_path, request_root, function(path, _, completed)
       requested_path, requested_completed = path, completed
     end)
     local requested_done = vim.wait(3000, function()
@@ -317,6 +461,21 @@ local function main()
   eq(ghost_delivered, false, "missing CLI reported as failure")
   contains(ghost_err or "", "gemini", "missing CLI error names the agent")
   contains(ghost_err or "", "not found in PATH", "missing CLI error says why")
+
+  -- deliver: a sink can report completion (done's third argument) when its
+  -- agent already wrote the tour file, not only direct agents.
+  prompt_mod.setup({
+    sink = function(_, done)
+      done(true, nil, true)
+    end,
+  })
+  local sink_completed
+  prompt_mod.deliver("x", function(sent_ok, _, completed)
+    eq(sent_ok, true, "completed sink reported as delivered")
+    sink_completed = completed
+  end, fakebin)
+  prompt_mod.setup({})
+  eq(sink_completed, true, "sink completion reaches the deliver callback")
   vim.fn.delete(fakebin, "rf")
 
   -- integration: load a tour from disk, walk it, wrap at both ends.
@@ -346,6 +505,13 @@ local function main()
   require("debrief").setup({ agent = { tool = "opencode", model = "test-model-1" } })
   eq(#warnings, 0, "agent option accepted without unknown-option warning")
   eq(prompt_mod.resolve_agent(), "opencode", "agent option names the adapter")
+  warnings = {}
+  ---@diagnostic disable-next-line: param-type-mismatch
+  require("debrief").setup({ agent = { timeout = "soon" } })
+  contains(table.concat(warnings, "\n"), "agent.timeout", "non-number agent timeout warns by name")
+  warnings = {}
+  require("debrief").setup({ agent = { timeout = 30 } })
+  eq(#warnings, 0, "numeric agent timeout accepted without warning")
   warnings = {}
   require("debrief").setup({ sidekick = { tool = "claude" } })
   vim.notify = orig_notify
@@ -776,6 +942,49 @@ local function main()
   ar.request()
   eq(pending_visible(), false, "failed request hides the waiting modal")
 
+  -- a sink that ran its agent to completion and says so (done's third
+  -- argument) loads the tour it already wrote, instead of leaving the
+  -- watcher baseline to swallow it and the spinner up forever.
+  ar.setup({
+    path = dir .. "/.debrief.json",
+    request = {
+      sink = function(_, done)
+        write_tour("Sink tour")
+        done(true, nil, true)
+      end,
+    },
+  })
+  ar.request()
+  local sink_loaded = vim.wait(3000, function()
+    local current_tour = ar.tour()
+    return current_tour ~= nil and current_tour.title == "Sink tour"
+  end, 50)
+  eq(sink_loaded, true, "completed sink loads the tour it wrote")
+  eq(pending_visible(), false, "completed sink hides the waiting modal")
+  eq(hud_visible(), true, "completed sink opens the HUD")
+  ar._command({ "close" })
+
+  -- safety net: a sink that wrote the tour before a plain done(true) (no
+  -- completed flag) still loads it, by the same content-change check.
+  ar.setup({
+    path = dir .. "/.debrief.json",
+    request = {
+      sink = function(_, done)
+        write_tour("Sink tour two")
+        done(true)
+      end,
+    },
+  })
+  ar.request()
+  local sink_loaded_plain = vim.wait(3000, function()
+    local current_tour = ar.tour()
+    return current_tour ~= nil and current_tour.title == "Sink tour two"
+  end, 50)
+  eq(sink_loaded_plain, true, "sink that wrote before done(true) still loads its tour")
+  eq(pending_visible(), false, "plain-done sink hides the waiting modal")
+  ar._command({ "close" })
+  write_tour("Round two")
+
   -- Direct-agent tests spawn POSIX shell-script fakes; off Windows only,
   -- same as the delivery tests above.
   local function direct_agent_tests()
@@ -835,6 +1044,7 @@ local function main()
       "#!/bin/sh",
       "cat >/dev/null",
       "sleep 1",
+      "touch " .. cancel_dir .. "/done_marker",
       "cat > " .. cancel_dir .. "/.debrief.json <<'EOF'",
       '{"title":"Late tour","steps":[{"file":"a.ts","line":1,"why":"Written after cancel."}]}',
       "EOF",
@@ -853,6 +1063,7 @@ local function main()
     end, 50)
     eq(late_loaded, false, "toggle-cancelled direct completion loads nothing")
     eq(hud_visible(), false, "toggle-cancelled direct completion opens nothing")
+    eq(vim.fn.filereadable(cancel_dir .. "/done_marker"), 0, "toggle-cancelled agent was killed before finishing")
 
     ar.request()
     eq(pending_visible(), true, "second running request shows the waiting modal")
@@ -878,6 +1089,59 @@ local function main()
   vim.cmd("Debrief close")
   eq(ar.tour(), nil, "user command close forgets the tour")
 
+  -- load: a tour naming another branch, with one step file gone, warns by
+  -- name at load and says so in the HUD title and step list.
+  local stale_dir = vim.fn.tempname()
+  vim.fn.mkdir(stale_dir, "p")
+  vim.fn.writefile({ "one", "two" }, stale_dir .. "/a.ts")
+  vim.fn.system({ "git", "init", "-q", "-b", "main", stale_dir })
+  eq(vim.v.shell_error, 0, "stale fixture git init succeeds")
+  vim.fn.writefile({
+    vim.fn.json_encode({
+      title = "Stale tour",
+      branch = "other-branch",
+      repo = stale_dir,
+      steps = {
+        { file = "a.ts", line = 1, why = "Still here." },
+        { file = "gone.ts", line = 1, why = "Deleted since." },
+      },
+    }),
+  }, stale_dir .. "/stale.json")
+  local stale_warnings = {}
+  local stale_orig_notify = vim.notify
+  vim.notify = function(msg)
+    table.insert(stale_warnings, msg)
+  end
+  local stale_loaded = ar.load(stale_dir .. "/stale.json")
+  vim.notify = stale_orig_notify
+  eq(stale_loaded, true, "stale tour still loads")
+  local stale_text = table.concat(stale_warnings, "\n")
+  contains(stale_text, "stale", "load warns that the tour is stale")
+  contains(stale_text, "missing", "load warns about the missing step file")
+  local stale_title, stale_hud_lines = "", {}
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(win).relative ~= "" then
+      stale_hud_lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+      local chunk = assert(vim.api.nvim_win_get_config(win).title[1])
+      stale_title = tostring(chunk[1])
+    end
+  end
+  contains(stale_title, "stale", "HUD title badges a stale tour")
+  contains(stale_title, "missing", "HUD title badges missing step files")
+  local stale_marked = false
+  for _, line in ipairs(stale_hud_lines) do
+    if line:find("2. gone.ts:1", 1, true) then
+      stale_marked = line:sub(1, 1) == "!"
+    end
+  end
+  eq(stale_marked, true, "HUD marks the missing step file")
+  local stale_status = hud.set_tour(assert(ar.tour()))
+  contains(stale_status.stale or "", "branch changed", "set_tour reports the stale reason")
+  eq(stale_status.missing_count, 1, "set_tour reports the missing count")
+  eq(stale_status.missing[2], true, "set_tour reports the missing step index")
+  ar._command({ "close" })
+  vim.fn.delete(stale_dir, "rf")
+
   -- read: a missing file errors by path instead of loading an empty tour.
   local missing, missing_err = tour_mod.read(dir .. "/nope.json")
   eq(missing, nil, "read missing rejected")
@@ -901,6 +1165,8 @@ local function main()
   local stored_step = assert(stored.steps[1])
   eq(stored_step.abs_path, dir .. "/a.ts", "stored tour step resolves into the repo")
   eq(stored.branch, "main", "read keeps the stored branch")
+  local _, stored_missing = tour_mod.missing_steps(stored)
+  eq(stored_missing, 0, "missing check passes step files that exist")
   local overridden = assert(tour_mod.read(store_dir .. "/tour.json", dir .. "-elsewhere"))
   local overridden_step = assert(overridden.steps[1])
   eq(overridden_step.abs_path, dir .. "-elsewhere/a.ts", "explicit read root wins over the stored repo")

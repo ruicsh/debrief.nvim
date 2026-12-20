@@ -55,11 +55,32 @@ local adapter_order = { "opencode", "claude", "codex", "copilot", "gemini" }
 ---  nil auto-detects the first installed adapter
 ---@field model? string model passed as the adapter's `--model` flag;
 ---  nil uses the CLI's configured default model
----@field sink? fun(text: string, done: fun(ok?: boolean, err?: string)): boolean|nil receives
----  the prompt instead of a direct agent; call `done` once it is delivered
+---@field timeout? number seconds a direct agent may run before it is timed
+---  out and killed; nil uses the default
+---@field sink? fun(text: string, done: fun(ok?: boolean, err?: string, completed?: boolean)): boolean|nil receives
+---  the prompt instead of a direct agent; call `done` once it is delivered, with
+---  `completed = true` as the third argument when the agent already wrote the
+---  tour file by then (it loads at once instead of waiting for the watcher)
 
 ---@type DebriefRequestOpts
 local opts = {}
+
+local DEFAULT_TIMEOUT_SECONDS = 180
+
+---The in-flight direct agent, so cancel and timeout can kill it instead of
+---merely ignoring its eventual exit.
+---@type { job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean) }|nil
+local active_agent
+
+---Configured agent timeout in seconds, falling back to the default when
+---unset or not a positive number.
+---@return number
+local function timeout_seconds()
+  if type(opts.timeout) == "number" and opts.timeout > 0 then
+    return opts.timeout
+  end
+  return DEFAULT_TIMEOUT_SECONDS
+end
 
 ---@param o? DebriefRequestOpts
 function M.setup(o)
@@ -182,14 +203,19 @@ end
 
 ---Run one headless agent session for `text` in `cwd` and report through
 ---`finish` when it exits: exit 0 is delivery (`completed`, the tour file is
----already written by then), anything else is a failure naming the code.
----Output is drained and discarded; the file the agent writes is the reply.
+---already written by then), anything else is a failure naming the code and
+---carrying the tail of its stderr. Stdout is drained and discarded; the
+---file the agent writes is the reply. The session is registered as the
+---active agent so `M.cancel` and the timeout can kill it for real.
 ---@param name string adapter name, for errors
 ---@param adapter DebriefAgentAdapter
 ---@param text string
 ---@param cwd string
 ---@param finish fun(ok?: boolean, err?: string, completed?: boolean)
 local function spawn_agent(name, adapter, text, cwd, finish)
+  if active_agent then
+    M.cancel()
+  end
   local argv = {}
   local has_placeholder = false
   for _, part in ipairs(adapter.cmd) do
@@ -208,21 +234,75 @@ local function spawn_agent(name, adapter, text, cwd, finish)
   if not adapter.stdin and not has_placeholder then
     table.insert(argv, text)
   end
+  ---@type string[]
+  local stderr_lines = {}
+  ---@type { job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean) }
+  local state = { job = 0, timer = nil, finish = finish }
   local job = vim.fn.jobstart(argv, {
     cwd = cwd,
     on_stdout = function() end,
-    on_stderr = function() end,
+    on_stderr = function(_, data)
+      for _, line in ipairs(data or {}) do
+        if line ~= "" then
+          table.insert(stderr_lines, line)
+          while #stderr_lines > 20 do
+            table.remove(stderr_lines, 1)
+          end
+        end
+      end
+    end,
     on_exit = function(_, code)
+      if state.timer then
+        state.timer:stop()
+        state.timer:close()
+        state.timer = nil
+      end
+      if active_agent == state then
+        active_agent = nil
+      end
       if code == 0 then
         finish(true, nil, true)
       else
-        finish(false, string.format("%s exited with code %d", name, code))
+        local err = string.format("%s exited with code %d", name, code)
+        if #stderr_lines > 0 then
+          local tail = {}
+          for i = math.max(1, #stderr_lines - 2), #stderr_lines do
+            table.insert(tail, stderr_lines[i])
+          end
+          err = err .. ": " .. table.concat(tail, " | ")
+        end
+        finish(false, err)
       end
     end,
   })
   if type(job) ~= "number" or job <= 0 then
     finish(false, "failed to start agent CLI: " .. name)
     return
+  end
+  state.job = job
+  active_agent = state
+  local seconds = timeout_seconds()
+  local timer = vim.uv.new_timer()
+  if timer then
+    state.timer = timer
+    timer:start(math.floor(seconds * 1000), 0, function()
+      vim.schedule(function()
+        -- A cancel or exit already settled this session: stay out.
+        if active_agent ~= state then
+          return
+        end
+        -- Settle here rather than in `on_exit`: an agent ignoring SIGTERM
+        -- must not keep the active slot (or this timer handle) alive.
+        active_agent = nil
+        if state.timer then
+          state.timer:stop()
+          state.timer:close()
+          state.timer = nil
+        end
+        finish(false, string.format("%s timed out after %ss", name, tostring(seconds)))
+        pcall(vim.fn.jobstop, job)
+      end)
+    end)
   end
   if adapter.stdin then
     local ok_send = pcall(vim.fn.chansend, job, text)
@@ -233,12 +313,30 @@ local function spawn_agent(name, adapter, text, cwd, finish)
   end
 end
 
+---Kill the in-flight direct agent, if any, reporting it as `cancelled` so
+---callers can tell a user cancel from a failure. No-op when nothing is
+---running (a sink in flight is the caller's to ignore, via its generation).
+function M.cancel()
+  local state = active_agent
+  if not state then
+    return
+  end
+  active_agent = nil
+  if state.timer then
+    state.timer:stop()
+    state.timer:close()
+    state.timer = nil
+  end
+  state.finish(false, "cancelled")
+  pcall(vim.fn.jobstop, state.job)
+end
+
 ---Deliver `text` to the agent: the custom sink when configured, else a
 ---direct headless agent session (see `adapters`), else the clipboard with
 ---instructions. `done(ok, err, completed)` fires once the handoff is
----judged; `completed` is true only when a direct agent ran to completion,
----so the tour it wrote exists already — mirroring revoir's send sink
----contract.
+---judged; `completed` is true when the tour file exists already by then
+---— a direct agent ran to completion, or a sink passed it as `done`'s
+---third argument — mirroring revoir's send sink contract.
 ---@param text string
 ---@param done fun(ok?: boolean, err?: string, completed?: boolean)
 ---@param cwd? string directory the agent runs in (default: current)
@@ -299,19 +397,23 @@ function M.context()
   return path, root
 end
 
----Ask an agent for a tour at the configured path: build the prompt for the
----current repository and deliver it (failures still report). Watching for
----the file the agent writes is the caller's job (`on_requested` fires on
----delivery; its third argument, `completed`, marks a direct agent that
----already ran to completion and wrote the file).
+---Ask an agent for a tour at `path` (from `M.context`, computed once by the
+---caller): build the prompt for `root` and deliver it (failures still
+---report). Watching for the file the agent writes is the caller's job
+---(`on_requested` fires on delivery; its third argument, `completed`,
+---marks a delivery that already ran to completion and wrote the file).
+---@param path string absolute tour file path
+---@param root string repository root the tour steps are relative to
 ---@param on_requested fun(path: string, root: string, completed: boolean)
 ---@param on_failed? fun(err: string)
-function M.request(on_requested, on_failed)
-  local path, root = M.context()
+function M.request(path, root, on_requested, on_failed)
   local text = M.build(path, root)
   M.deliver(text, function(ok, err, completed)
     if not ok then
-      notify("Failed to send debrief request: " .. tostring(err or "sink reported failure"), vim.log.levels.ERROR)
+      -- A cancel is the user taking the request back, not a failure.
+      if err ~= "cancelled" then
+        notify("Failed to send debrief request: " .. tostring(err or "sink reported failure"), vim.log.levels.ERROR)
+      end
       if on_failed then
         on_failed(err or "sink reported failure")
       end
