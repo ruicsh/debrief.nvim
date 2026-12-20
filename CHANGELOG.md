@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/ruicsh/debrief.nvim/compare/v1.2.0...v1.3.0) (2026-12-20)
+
+
+### Features
+
+* **debrief:** support pi as a direct agent ([f63efa0](https://github.com/ruicsh/debrief.nvim/commit/f63efa0fd145796a34f70a707497d3c2de0d5171))
+
 ## [1.2.0](https://github.com/ruicsh/debrief.nvim/compare/v1.1.0...v1.2.0) (2026-12-20)
 
 
