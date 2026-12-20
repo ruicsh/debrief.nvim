@@ -5,7 +5,8 @@
 -- (demo/work/demo-tour.json) to the store a few seconds later, like an
 -- agent finishing in the background. Loaded only by demo/run.sh.
 
-local source = debug.getinfo(1, "S").source:sub(2)
+local info = assert(debug.getinfo(1, "S"))
+local source = info.source:sub(2)
 local holding = vim.fn.fnamemodify(source, ":h") .. "/work/demo-tour.json"
 local delay_ms = 3500
 

@@ -53,7 +53,9 @@ local function render()
   -- centered text in a tight pill reads best at GIF size.
   local width = math.max(min_width, vim.fn.strdisplaywidth(display) + 2)
   local pad_total = width - vim.fn.strdisplaywidth(display)
+  ---@cast pad_total integer
   local pad_left = math.floor(pad_total / 2)
+  ---@cast pad_left integer
   local padded = string.rep(" ", pad_left) .. display .. string.rep(" ", pad_total - pad_left)
   vim.bo[buf].modifiable = true
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "", padded, "" })
@@ -142,9 +144,15 @@ local function contains_debrief(value)
   return walk(value, 3)
 end
 
+---@class DemoKeymap
+---@field buffer integer
+---@field callback? function
+---@field desc? string
+---@field rhs? string
+
 ---Whether a `maparg` result is a global mapping to a `:Debrief` command:
 ---by rhs, by description, or by the lazy `keys` upvalue of its callback.
----@param map table<string, unknown>
+---@param map DemoKeymap
 ---@return boolean
 local function is_debrief_map(map)
   if type(map) ~= "table" or next(map) == nil or map.buffer ~= 0 then
@@ -188,10 +196,11 @@ local hud_descs = {
 }
 
 ---Whether a `maparg` result is a buffer-local HUD key.
----@param map table<string, unknown>
+---@param map DemoKeymap
 ---@return boolean
 local function is_hud_map(map)
-  return type(map) == "table" and map.buffer == 1 and hud_descs[map.desc] == true
+  local desc = map.desc or ""
+  return type(map) == "table" and map.buffer == 1 and hud_descs[desc] == true
 end
 
 local max_recent = 6
