@@ -429,6 +429,7 @@ end
 ---theirs on the Visual background. `DebriefTitle` links to `Function`,
 ---so the HUD window title takes the theme's accent colour while focused;
 ---`DebriefTitleDim` links to `Comment` for the unfocused title.
+---`DebriefVisited` and `DebriefWhy` also link to `Comment`.
 local function define_highlights()
   local visual = vim.api.nvim_get_hl(0, { name = "Visual", link = false })
   -- Some schemes give Visual only a foreground; fall back to it, else link.
@@ -447,6 +448,8 @@ local function define_highlights()
   vim.api.nvim_set_hl(0, "DebriefLine", spec)
   vim.api.nvim_set_hl(0, "DebriefTitle", { link = "Function", default = true })
   vim.api.nvim_set_hl(0, "DebriefTitleDim", { link = "Comment", default = true })
+  vim.api.nvim_set_hl(0, "DebriefVisited", { link = "Comment", default = true })
+  vim.api.nvim_set_hl(0, "DebriefWhy", { link = "Comment", default = true })
 end
 
 ---Whether `v` names a HUD corner. Parameter is `any`: the annotation on

@@ -20,6 +20,19 @@ local function contains(haystack, needle, msg)
   end
 end
 
+-- Dummy clipboard provider (tee/cat verbs, POSIX only) for the suite:
+-- headless CI may have no xclip/wl-copy/pbcopy, and provider detection
+-- caches on first use, so this must land before any setreg("+") below.
+local clip_capture_path = vim.fn.tempname()
+if vim.fn.has("win32") == 0 then
+  vim.fn.writefile({}, clip_capture_path)
+  vim.g.clipboard = {
+    name = "debrief-test",
+    copy = { ["+"] = "tee " .. clip_capture_path, ["*"] = "tee " .. clip_capture_path },
+    paste = { ["+"] = "cat " .. clip_capture_path, ["*"] = "cat " .. clip_capture_path },
+  }
+end
+
 local function main()
   -- parse: the documented schema, with line numbers as numbers.
   local root = "/repo"
@@ -143,6 +156,29 @@ local function main()
   end
   eq(wide_ok, true, "hud truncates multibyte summary by display width")
 
+  -- why box: rounded border, padded content, every line the same width.
+  local box = hud._why_box("one two three four five six seven", 20)
+  local box_top = assert(box[1])
+  eq(box_top[1][2], "DebriefWhy", "why box borders use DebriefWhy")
+  eq(box_top[1][1]:find("^╭") ~= nil, true, "why box opens with a rounded corner")
+  eq(box[#box][1][1]:find("^╰") ~= nil, true, "why box closes with a rounded corner")
+  local box_width = vim.fn.strdisplaywidth(box_top[1][1])
+  local box_even = true
+  for _, vline in ipairs(box) do
+    if vim.fn.strdisplaywidth(vline[1][1]) ~= box_width then
+      box_even = false
+    end
+  end
+  eq(box_even, true, "why box lines are padded to one width")
+  local capped_box = hud._why_box(string.rep("word ", 30), 200)
+  local capped_ok = true
+  for _, vline in ipairs(capped_box) do
+    if vim.fn.strdisplaywidth(vline[1][1]) > 84 then
+      capped_ok = false
+    end
+  end
+  eq(capped_ok, true, "why box wraps at 80 columns regardless of requested width")
+
   -- hud lines + missing check: a missing step file is marked in the HUD
   -- and reported by index, without failing the load.
   local missing_lines = hud._lines(parsed, 40, { [2] = true })
@@ -156,6 +192,23 @@ local function main()
   local missing_set, missing_count = tour_mod.missing_steps(parsed)
   eq(missing_count, 2, "missing check counts files that do not exist")
   eq(missing_set[1], true, "missing check names the missing step index")
+
+  -- hud lines: a long location ellipsizes the middle so the basename
+  -- survives, and the pure mouse/ref helpers agree with the ranges.
+  contains(long_loc, "file.lua:12", "hud long location keeps basename and line number")
+  local tiny_loc_tour = assert(tour_mod.parse({
+    steps = { { file = "very/long/path/to/some/file.lua", line = 123456, end_line = 1234567, why = "Why." } },
+  }, root, "/t.json"))
+  local tiny_lines = hud._lines(tiny_loc_tour, 20)
+  eq(
+    vim.fn.strdisplaywidth(assert(tiny_lines[2])) <= 20,
+    true,
+    "hud location stays within width even with a tiny budget"
+  )
+  local _, bare_ranges = hud._lines(bare, 40)
+  eq(hud._step_at_row(assert(bare_ranges[1]).first, bare_ranges), 1, "step lookup hits the step rows")
+  eq(hud._step_at_row(1, bare_ranges), nil, "step lookup misses padding rows")
+  eq(hud._step_ref(assert(parsed.steps[1])), "src/api.ts:10", "step ref is file:line")
 
   -- pending lines: the spinner glyph advances with the frame.
   local pending_first = table.concat(hud._pending_lines(60, 1), "\n")
@@ -582,6 +635,10 @@ local function main()
   eq(title_hl.fg, function_hl.fg, "DebriefTitle takes the Function foreground")
   local dim_title_link = vim.api.nvim_get_hl(0, { name = "DebriefTitleDim", link = true })
   eq(dim_title_link.link, "Comment", "DebriefTitleDim links to Comment by default")
+  local visited_link = vim.api.nvim_get_hl(0, { name = "DebriefVisited", link = true })
+  eq(visited_link.link, "Comment", "DebriefVisited links to Comment by default")
+  local why_link = vim.api.nvim_get_hl(0, { name = "DebriefWhy", link = true })
+  eq(why_link.link, "Comment", "DebriefWhy links to Comment by default")
 
   vim.api.nvim_set_hl(0, "Visual", { fg = 0xff0000, bg = 0x646464 })
   vim.cmd("highlight clear DebriefLine")
@@ -627,9 +684,17 @@ local function main()
   eq(vim.wo[assert(hud_win)].cursorline, false, "HUD window disables cursorline")
   eq(vim.wo[assert(hud_win)].cursorcolumn, false, "HUD window disables cursorcolumn")
 
+  -- Step highlights only (the why box lives in its own namespace now).
   local function line_marks()
     local ns_id = vim.api.nvim_get_namespaces()["debrief.line"]
-    return vim.api.nvim_buf_get_extmarks(0, ns_id, 0, -1, { details = true })
+    local all = vim.api.nvim_buf_get_extmarks(0, ns_id, 0, -1, { details = true })
+    local highlights = {}
+    for _, mark in ipairs(all) do
+      if mark[4].line_hl_group then
+        table.insert(highlights, mark)
+      end
+    end
+    return highlights
   end
   local marks = line_marks()
   eq(#marks, 1, "load places one step highlight")
@@ -748,13 +813,20 @@ local function main()
     for _, win in ipairs(vim.api.nvim_list_wins()) do
       if vim.api.nvim_win_get_config(win).relative == "" then
         local code_buf = vim.api.nvim_win_get_buf(win)
-        local code_marks = vim.api.nvim_buf_get_extmarks(
+        local all_marks = vim.api.nvim_buf_get_extmarks(
           code_buf,
           vim.api.nvim_get_namespaces()["debrief.line"],
           0,
           -1,
           { details = true }
         )
+        ---@type table[]
+        local code_marks = {}
+        for _, mark in ipairs(all_marks) do
+          if mark[4].line_hl_group then
+            table.insert(code_marks, mark)
+          end
+        end
         return code_buf, vim.api.nvim_win_get_cursor(win), code_marks
       end
     end
@@ -837,6 +909,9 @@ local function main()
     eq(range[1], 1, "spinner tick starts at the spinner line")
     eq(range[2], 2, "spinner tick ends at the spinner line")
   end
+  hud.focus()
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "mx", false)
+  eq(pending_visible(), true, "<CR> while pending does not hide the waiting HUD")
   eq(ar.toggle(), false, "toggle cancels a pending request")
   eq(pending_visible(), false, "toggle cancel hides the waiting modal")
   write_tour("Round three")
@@ -869,8 +944,9 @@ local function main()
   )
   eq(requested_cursor[1], 3, "requested tour lands the code on the first step line")
   eq(#requested_marks, 1, "requested tour selects the first step in the code")
-  eq(requested_marks[1][2], 2, "requested tour highlight starts on the first step row")
-  eq(requested_marks[1][4].end_row, 2, "requested tour highlight ends on the first step row")
+  local requested_mark = assert(requested_marks[1])
+  eq(requested_mark[2], 2, "requested tour highlight starts on the first step row")
+  eq(requested_mark[4].end_row, 2, "requested tour highlight ends on the first step row")
 
   -- focused, the HUD cursor takes the current-step row colours so it
   -- merges into the highlight instead of sitting on it as a block, and
@@ -908,6 +984,107 @@ local function main()
   vim.o.cursorline = false
   marks = line_marks()
   eq(#marks, 1, "<CR> hide keeps the step highlight")
+  local why_kept = false
+  local why_ns_cr = vim.api.nvim_get_namespaces()["debrief.why"]
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, why_ns_cr, 0, -1, { details = true })) do
+    if mark[4].virt_lines then
+      why_kept = true
+    end
+  end
+  eq(why_kept, true, "<CR> hide keeps the why box in the code")
+
+  -- walking extras: the jump shows why inline in the code, visited steps
+  -- are dimmed, a count walks that many steps, and y yanks the current
+  -- step's file:line.
+  hud.goto_index(1)
+  local why_inline = false
+  local why_ns_id = vim.api.nvim_get_namespaces()["debrief.why"]
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, why_ns_id, 0, -1, { details = true })) do
+    local vt = mark[4].virt_lines
+    if vt and mark[2] == 2 and not mark[4].virt_lines_above then
+      for _, vline in ipairs(vt) do
+        for _, chunk in ipairs(vline) do
+          if chunk[2] == "DebriefWhy" and chunk[1]:find("Start in a.", 1, true) then
+            why_inline = true
+          end
+        end
+      end
+    end
+  end
+  eq(why_inline, true, "jump shows the step why in a box below its block")
+
+  -- a multi-line block anchors the box on its last row, not its first.
+  hud.goto_index(2)
+  local why_below_last = false
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, why_ns_id, 0, -1, { details = true })) do
+    local vt = mark[4].virt_lines
+    if vt and mark[2] == 2 and not mark[4].virt_lines_above then
+      for _, vline in ipairs(vt) do
+        for _, chunk in ipairs(vline) do
+          if chunk[2] == "DebriefWhy" and chunk[1]:find("Then b.", 1, true) then
+            why_below_last = true
+          end
+        end
+      end
+    end
+  end
+  eq(why_below_last, true, "multi-line block shows why below its last line")
+  hud.goto_index(1)
+  hud.open()
+  local a_buf_now = assert(vim.fn.bufnr(dir .. "/a.ts"))
+  eq(
+    #vim.api.nvim_buf_get_extmarks(a_buf_now, why_ns_id, 0, -1, {}),
+    0,
+    "showing the HUD clears the why box from the code"
+  )
+  ---@type number|nil
+  local walked_buf
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(win).relative ~= "" then
+      walked_buf = vim.api.nvim_win_get_buf(win)
+    end
+  end
+  local visited_dimmed = false
+  local hud_ns_id = vim.api.nvim_get_namespaces()["debrief.hud"]
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(assert(walked_buf), hud_ns_id, 0, -1, { details = true })) do
+    if mark[4].hl_group == "DebriefVisited" then
+      visited_dimmed = true
+    end
+  end
+  eq(visited_dimmed, true, "HUD dims visited steps other than the current one")
+  vim.api.nvim_feedkeys("2]t", "mx", false)
+  eq(ar.current(), 1, "count prefix wraps the full two-step tour back to step 1")
+  if vim.fn.has("win32") == 0 then
+    vim.fn.writefile({}, clip_capture_path)
+    vim.api.nvim_feedkeys("y", "mx", false)
+    eq(vim.fn.readfile(clip_capture_path)[1], "a.ts:3", "y yanks the current step file:line")
+  end
+
+  -- a block starting at line 1 still gets its boxed why below it.
+  vim.fn.writefile({
+    vim.fn.json_encode({
+      title = "Top",
+      steps = { { file = "a.ts", line = 1, why = "Top step." } },
+    }),
+  }, dir .. "/top.json")
+  eq(ar.load(dir .. "/top.json"), true, "load top-of-file tour")
+  hud.focus()
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "mx", false)
+  local top_inline = false
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, why_ns_id, 0, -1, { details = true })) do
+    local vt = mark[4].virt_lines
+    if vt and mark[2] == 0 and not mark[4].virt_lines_above then
+      for _, vline in ipairs(vt) do
+        for _, chunk in ipairs(vline) do
+          if chunk[2] == "DebriefWhy" and chunk[1]:find("Top step.", 1, true) then
+            top_inline = true
+          end
+        end
+      end
+    end
+  end
+  eq(top_inline, true, "top-of-file block shows why in a box below line 1")
+  ar._command({ "close" })
   write_tour("Round two")
 
   -- a hidden HUD stays hidden on resize, and a watcher reload while hidden
@@ -1139,6 +1316,30 @@ local function main()
   contains(stale_status.stale or "", "branch changed", "set_tour reports the stale reason")
   eq(stale_status.missing_count, 1, "set_tour reports the missing count")
   eq(stale_status.missing[2], true, "set_tour reports the missing step index")
+  eq(hud.goto_index(2), false, "goto a missing step fails")
+  hud.goto_index(1)
+  local gone_dimmed = false
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(win).relative ~= "" then
+      local stale_hud_buf = vim.api.nvim_win_get_buf(win)
+      for _, mark in
+        ipairs(
+          vim.api.nvim_buf_get_extmarks(
+            stale_hud_buf,
+            vim.api.nvim_get_namespaces()["debrief.hud"],
+            0,
+            -1,
+            { details = true }
+          )
+        )
+      do
+        if mark[4].hl_group == "DebriefVisited" then
+          gone_dimmed = true
+        end
+      end
+    end
+  end
+  eq(gone_dimmed, false, "a step that never opened is not marked visited")
   ar._command({ "close" })
   vim.fn.delete(stale_dir, "rf")
 

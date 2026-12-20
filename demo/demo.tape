@@ -11,7 +11,7 @@
 # `demo/setup.sh` has rebuilt the throwaway repo (staged retry loop in
 # src/db.ts, unstaged endpoint changes in src/api.ts) and generated the
 # agent's tour of that round into demo/work/demo-tour.json. `demo/run.sh`
-# loads `demo/simulated-agent.lua`, which installs a demo `request.sink`:
+# loads `demo/simulated-agent.lua`, which patches debrief's delivery:
 # `:Debrief request` shows the waiting HUD, and a few seconds later the
 # simulated agent writes the tour to the store and the watcher loads it —
 # the same pending-to-arrival path a real background agent takes, without
@@ -54,7 +54,11 @@ Type "j"
 Wait+Screen /\(3\/4\)/
 Sleep 3s
 
-# <CR> drops into the code and hides the HUD; the step stays highlighted.
+# y yanks the step's file:line. <CR> drops into the code and hides the
+# HUD; the step stays highlighted and its why appears in a boxed note
+# below the block (the note only shows while the HUD is hidden).
+Type "y"
+Sleep 1500ms
 Enter
 Sleep 3s
 
@@ -66,9 +70,10 @@ Type ",t"
 Wait+Screen /\(4\/4\)/
 Sleep 2s
 
-# Back one step, then to the first, still from inside the HUD.
-Type "[t"
-Wait+Screen /\(3\/4\)/
+# Back two steps with a count, then to the first, still from inside
+# the HUD (visited steps stay dimmed behind the current one).
+Type "2[t"
+Wait+Screen /\(2\/4\)/
 Sleep 1800ms
 Type "gg"
 Wait+Screen /\(1\/4\)/

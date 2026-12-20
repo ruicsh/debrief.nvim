@@ -74,7 +74,7 @@ Unknown option keys warn by dotted name. Mistyped options warn by name and are i
 
 `next`/`prev`/`first`/`last` with no debrief loaded warn and change nothing. An unknown subcommand warns and lists the valid ones; subcommand names complete, and paths after `load` complete as files.
 
-HUD keys (buffer-local, while the HUD holds focus): `]t`/`j`, `[t`/`k` next/prev; `gg`/`G` first/last; `<CR>` jump into the code and hide the HUD (block stays highlighted); `q`/`<Esc>` hide (debrief and step stay loaded, highlight clears). Walking returns focus to the HUD.
+HUD keys (buffer-local, while the HUD holds focus): `]t`/`j`, `[t`/`k` next/prev (a count, e.g. `3]t`, walks that many steps); `gg`/`G` first/last; `<CR>` jump into the code and hide the HUD (block stays highlighted); `q`/`<Esc>` hide (debrief and step stay loaded, highlight clears). Walking returns focus to the HUD. Clicking a step jumps to it; `y` yanks its `file:line` to the clipboard. Visited steps are dimmed (`DebriefVisited`); the current step's `why` also shows inline in a boxed note below its block in the code while the HUD is hidden (`DebriefWhy`).
 
 The HUD title reads `title (step/total)`; a tour whose stored branch/head no longer match the repo adds `· stale`, and one with missing step files adds `· N missing`. Its body opens with the tour `summary` (capped at three lines) when present, then lists each step as `N. file:line[-end_line]` with the indented `why`, current block highlighted; steps whose files are gone are marked `!`. Height grows with the debrief, capped at 60% of the editor. A jump lands in the opening window if still valid, else the first normal window in the tab, else a new split — never the HUD itself. A missing step file warns, advances the HUD, and leaves the cursor put.
 
@@ -108,6 +108,8 @@ The HUD title reads `title (step/total)`; a tour whose stored branch/head no lon
 | `DebriefHudCursor` | Cursor while the HUD is focused | `DebriefCurrent` colours (unset sides from `Normal`), so the cursor merges into the highlighted row |
 | `DebriefTitle` | HUD window title | Links to `Function` |
 | `DebriefTitleDim` | HUD window title while unfocused | Links to `Comment` |
+| `DebriefVisited` | Visited steps in the HUD | Links to `Comment` |
+| `DebriefWhy` | Current step's `why`, shown inline in the code | Links to `Comment` |
 
 The other groups are set with `default = true` and re-derived on `:colorscheme`, so your own definitions win; `DebriefHudCursor` is derived from `DebriefCurrent` instead (re-derived whenever the HUD takes focus, so restyle that row and the cursor follows):
 

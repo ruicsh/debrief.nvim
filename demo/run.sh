@@ -9,8 +9,8 @@
 # working tree wins in both cases.
 #
 # demo/keycast.lua shows the keys being pressed in a corner float, so the
-# recording's shortcuts are readable. demo/simulated-agent.lua installs a
-# demo `request.sink` once debrief loads, so `:Debrief request` in the tape
+# recording's shortcuts are readable. demo/simulated-agent.lua patches
+# debrief's delivery once it loads, so `:Debrief request` in the tape
 # shows the waiting HUD and the tour arriving a few seconds later, without
 # a live agent CLI.
 set -euo pipefail

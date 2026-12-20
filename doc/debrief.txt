@@ -133,10 +133,14 @@ complete; after `load`, paths complete as files.
 
 HUD KEYS                                      *debrief-keys*
 
-Buffer-local, while the HUD holds focus: `]t`/`j`, `[t`/`k` next/prev;
-`gg`/`G` first/last; `<CR>` jump into the code and hide the HUD (block
-stays highlighted); `q`/`<Esc>` hide (debrief and step stay loaded,
-highlight clears). Walking returns focus to the HUD.
+Buffer-local, while the HUD holds focus: `]t`/`j`, `[t`/`k` next/prev
+(a count, e.g. `3]t`, walks that many steps); `gg`/`G` first/last;
+`<CR>` jump into the code and hide the HUD (block stays highlighted);
+`q`/`<Esc>` hide (debrief and step stay loaded, highlight clears).
+Walking returns focus to the HUD. Clicking a step jumps to it; `y`
+yanks its `file:line`. Visited steps are dimmed (`DebriefVisited`);
+the current step's `why` also shows inline in a boxed note below its
+block in the code while the HUD is hidden (`DebriefWhy`).
 
 The title reads `title (step/total)`; a tour whose stored
 branch/head no longer match the repo adds `· stale`, and one with
@@ -199,6 +203,9 @@ Group             Where                   Default
 `DebriefTitle`    HUD window title        Links to `Function`
 `DebriefTitleDim` HUD window title        Links to `Comment`
                   while unfocused
+`DebriefVisited`  Visited steps in HUD    Links to `Comment`
+`DebriefWhy`      Current step's `why`    Links to `Comment`
+                  shown inline in code
 
 The other groups use `default = true` and re-derive on
 |ColorScheme|, so define any of them yourself (before `setup()`)

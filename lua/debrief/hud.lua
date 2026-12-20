@@ -2,6 +2,15 @@ local M = {}
 
 local notify = require("debrief.notify").notify
 local tour_mod = require("debrief.tour")
+local render = require("debrief.render")
+
+-- Test-facing aliases: layout lives in debrief.render; the suite has
+-- always reached these through the hud module.
+M._lines = render.lines
+M._pending_lines = render.pending_lines
+M._why_box = render.why_box
+M._step_at_row = render.step_at_row
+M._step_ref = render.step_ref
 
 ---@class DebriefHudOpts
 ---@field position? "top_right"|"top_left"|"bottom_right"|"bottom_left"
@@ -30,12 +39,16 @@ local stale_reason
 ---head), so watcher rewrites of the same tour skip the `git` subprocesses.
 ---@type string
 local stale_key = ""
+---Steps already landed on in the loaded tour: dimmed in the HUD so
+---walked and unwalked steps read apart at a glance.
+---@type table<number, boolean>
+local visited = {}
+---Row ranges of the last painted tour lines, for mouse-click lookup.
+---@type { first: number, last: number }[]
+local last_ranges = {}
 ---True while a tour request is in flight: the HUD shows the waiting state
 ---instead of the tour (which `set_tour` replaces it with on arrival).
 local pending = false
----Braille frames cycled while `pending`, one column each.
----@type string[]
-local spinner_frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
 local spinner_frame = 1
 ---@type userdata|nil
 local spinner_timer
@@ -48,6 +61,10 @@ local code_win
 
 local hud_ns = vim.api.nvim_create_namespace("debrief.hud")
 local line_ns = vim.api.nvim_create_namespace("debrief.line")
+---The boxed `why` note lives in its own namespace so showing the HUD can
+---clear just the note (the HUD already says it) without touching the
+---step highlight in `line_ns`.
+local why_ns = vim.api.nvim_create_namespace("debrief.why")
 
 -- `guicursor` saved while the HUD is focused, and the value applied in its
 -- place; both nil while the HUD is unfocused. `guicursor` is global-only, so
@@ -225,140 +242,6 @@ local function is_float(win_id)
   return vim.api.nvim_win_get_config(win_id).relative ~= ""
 end
 
----Word-wrap `text` to `width` columns. A word longer than the width stays
----whole on its own line instead of being cut mid-word.
----@param text string
----@param width number
----@return string[]
-local function wrap(text, width)
-  local out, line = {}, ""
-  for word in text:gsub("%s+", " "):gmatch("[^ ]+") do
-    if line == "" then
-      line = word
-    elseif #line + 1 + #word <= width then
-      line = line .. " " .. word
-    else
-      table.insert(out, line)
-      line = word
-    end
-  end
-  if line ~= "" then
-    table.insert(out, line)
-  end
-  if #out == 0 then
-    table.insert(out, "")
-  end
-  return out
-end
-
----Truncate `text` to at most `width` display columns, ending in "..."
----when cut. Display-width aware: byte slicing (`sub`) can split a
----multibyte character and overstates the width of wide ones.
----@param text string
----@param width number
----@return string
-local function truncate(text, width)
-  if vim.fn.strdisplaywidth(text) <= width then
-    return text
-  end
-  local budget = math.max(1, math.floor(width - 3))
-  local used = 0
-  local out = {}
-  for i = 0, vim.fn.strlen(text) - 1 do
-    local ch = vim.fn.strcharpart(text, i, 1)
-    local w = vim.fn.strdisplaywidth(ch)
-    if used + w > budget then
-      break
-    end
-    table.insert(out, ch)
-    used = used + w
-  end
-  return table.concat(out) .. "..."
-end
-
----Display lines for `t` at `width` columns, plus the 1-based row range each
----step occupies. Padded by one blank row top and bottom and one column
----left and right inside the border (the right column is left blank by
----wrapping `why` narrower, not by trailing spaces). Pure, so tests assert
----the layout without a window.
----@param t DebriefTour
----@param width number
----@param missing_steps? table<number, boolean> step indices whose files are gone
----@return string[] lines
----@return { first: number, last: number }[] ranges
-function M._lines(t, width, missing_steps)
-  local lines, ranges = { "" }, {}
-  -- The summary heads the tour, capped at three lines so a verbose agent
-  -- cannot push the steps below the HUD's height cap.
-  if t.summary and t.summary:match("%S") then
-    local wrapped = wrap(t.summary, math.max(10, width - 3))
-    local shown = 0
-    for _, text in ipairs(wrapped) do
-      shown = shown + 1
-      if shown > 3 then
-        break
-      end
-      -- The capped last line ends in "..."; every line is also cut to the
-      -- display width (a no-op for lines `wrap` already fitted, and the
-      -- only guard for a multibyte word `wrap` kept whole).
-      local budget = math.max(1, math.floor(width - 3))
-      if shown == 3 and #wrapped > 3 then
-        text = truncate(text .. "...", budget)
-      else
-        text = truncate(text, budget)
-      end
-      table.insert(lines, "  " .. text)
-    end
-    table.insert(lines, "")
-  end
-  -- 1 left pad + 1 right pad on top of the 3-space indent `why` had before.
-  local why_width = math.max(10, width - 5)
-  for i, step in ipairs(t.steps) do
-    local range = step.end_line and step.end_line ~= step.line and ("-" .. step.end_line) or ""
-    local pad = missing_steps and missing_steps[i] and "!" or " "
-    local loc = pad .. string.format("%d. %s:%d%s", i, step.file, step.line, range)
-    if vim.fn.strdisplaywidth(loc) > width then
-      loc = truncate(loc, math.floor(width))
-    end
-    table.insert(lines, loc)
-    local first = #lines
-    for _, text in ipairs(wrap(step.why, why_width)) do
-      table.insert(lines, "    " .. text)
-    end
-    ranges[i] = { first = first, last = #lines }
-  end
-  table.insert(lines, "")
-  return lines, ranges
-end
-
----Spinner glyph for a 1-based `frame` (wrapping); the live frame when nil.
----@param frame? number
----@return string
-local function spinner_glyph(frame)
-  local n = (frame or spinner_frame) - 1
-  return assert(spinner_frames[n % #spinner_frames + 1])
-end
-
----Display lines for the pending (waiting-for-the-agent) state at `width`
----columns, padded like the tour lines, with the spinner heading the first
----line. Pure, so tests assert the layout without a window.
----@param width number
----@param frame? number spinner frame; the live frame when nil
----@return string[] lines
-function M._pending_lines(width, frame)
-  local lines = { "" }
-  local wrapped = wrap("Debrief request sent — waiting for the agent…", math.max(10, width - 5))
-  for i, text in ipairs(wrapped) do
-    if i == 1 then
-      table.insert(lines, "  " .. spinner_glyph(frame) .. " " .. text)
-    else
-      table.insert(lines, "  " .. text)
-    end
-  end
-  table.insert(lines, "")
-  return lines
-end
-
 ---@return number HUD window width in columns
 local function hud_width()
   local cols = vim.o.columns
@@ -410,10 +293,14 @@ local function paint()
   local cur
   if tour and not pending then
     local ranges
-    lines, ranges = M._lines(tour, width, missing)
+    lines, ranges = render.lines(tour, width, missing)
+    last_ranges = ranges
     cur = ranges[index]
   else
-    lines = M._pending_lines(width)
+    -- No step rows on screen while waiting: stale ranges from a previous
+    -- tour must not resolve clicks (or anything else) against this paint.
+    last_ranges = {}
+    lines = render.pending_lines(width)
   end
   vim.bo[buf].modifiable = true
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -426,6 +313,16 @@ local function paint()
       hl_group = "DebriefCurrent",
       priority = 100,
     })
+    for i, range in ipairs(last_ranges) do
+      if visited[i] and i ~= index then
+        vim.api.nvim_buf_set_extmark(buf, hud_ns, range.first - 1, 0, {
+          end_row = range.last,
+          end_col = 0,
+          hl_group = "DebriefVisited",
+          priority = 90,
+        })
+      end
+    end
     vim.api.nvim_win_set_cursor(win, { cur.first, 0 })
   end
 end
@@ -445,9 +342,9 @@ local function redraw()
   local width = vim.api.nvim_win_get_width(win)
   local lines
   if tour and not pending then
-    lines = M._lines(tour, width, missing)
+    lines = render.lines(tour, width, missing)
   else
-    lines = M._pending_lines(width)
+    lines = render.pending_lines(width)
   end
   vim.api.nvim_win_set_config(win, geometry(#lines))
   paint()
@@ -493,7 +390,7 @@ local function start_spinner()
       end
       -- the spinner line is "  <glyph> <text>", and braille glyphs are
       -- 3 bytes, so bytes 3-5 are the glyph to substitute
-      local substituted = "  " .. spinner_glyph() .. line:sub(6)
+      local substituted = "  " .. render.spinner_glyph(spinner_frame) .. line:sub(6)
       vim.bo[buf].modifiable = true
       vim.api.nvim_buf_set_lines(buf, 1, 2, false, { substituted })
       vim.bo[buf].modifiable = false
@@ -524,8 +421,9 @@ local function landing_window()
 end
 
 ---Jump the landing window to the current step and highlight its lines there.
+---@param opts? { show_why?: boolean } nil shows the why note only while the HUD is hidden
 ---@return boolean jumped
-local function jump()
+local function jump(opts)
   if not tour then
     return false
   end
@@ -552,6 +450,7 @@ local function jump()
   vim.cmd("normal! zz")
   for _, id in ipairs(vim.api.nvim_list_bufs()) do
     vim.api.nvim_buf_clear_namespace(id, line_ns, 0, -1)
+    vim.api.nvim_buf_clear_namespace(id, why_ns, 0, -1)
   end
   -- `line_hl_group` covers `end_row` itself, so the last highlighted row is
   -- `end_line - 1` (0-based), not `end_line`.
@@ -561,6 +460,25 @@ local function jump()
     line_hl_group = "DebriefLine",
     priority = 100,
   })
+  -- The reason rides along in the code as a boxed note (revoir-style)
+  -- below the block — but only while the HUD is hidden (it already says
+  -- it there); `<CR>` forces it, as it hides the HUD right after. Box
+  -- width follows the landing window, like revoir's text width.
+  local show_why = opts and opts.show_why
+  if show_why == nil then
+    show_why = not (win and vim.api.nvim_win_is_valid(win))
+  end
+  local why = step.why:gsub("%s+", " ")
+  if show_why and why:match("%S") then
+    local info = vim.fn.getwininfo(target)[1]
+    local available = info and (info.width - info.textoff - 4) or (vim.o.columns - 16)
+    local box = render.why_box(why, math.max(20, available))
+    vim.api.nvim_buf_set_extmark(bufnr, why_ns, last_row - 1, 0, {
+      virt_lines = box,
+      virt_lines_above = false,
+      priority = 100,
+    })
+  end
   return true
 end
 
@@ -574,8 +492,12 @@ function M.goto_index(i)
     return false
   end
   index = math.floor(math.max(1, math.min(i, #tour.steps)))
+  local jumped = jump()
+  if jumped then
+    visited[index] = true
+  end
   redraw()
-  return jump()
+  return jumped
 end
 
 ---Next step, wrapping from the last back to the first: `]t` held down walks
@@ -612,53 +534,84 @@ function M.set_tour(t, opts)
   end
   if opts and opts.keep_index then
     index = math.floor(math.max(1, math.min(index, #t.steps)))
+    for i in pairs(visited) do
+      if i > #t.steps then
+        visited[i] = nil
+      end
+    end
   else
     index = 1
+    visited = {}
   end
   redraw()
   return { stale = stale_reason, missing = missing, missing_count = missing_count }
 end
 
 ---Buffer-local keys for the HUD. `]t`/`[t` walk from inside the HUD just as
----the global commands do from the code; `<CR>` jumps into the code and
----hides the HUD.
+---the global commands do from the code (a count walks that many steps);
+---`<CR>` jumps into the code and hides the HUD. `y` yanks the current
+---step's `file:line`; a click on a step jumps straight to it.
 local function map_hud_keys()
   local map = vim.keymap.set
   local opts = { buffer = buf, silent = true }
   -- Walking from inside the HUD jumps the code but returns focus here, so
   -- holding ]t walks the tour without leaving the keyboard; <CR> drops
-  -- into the code, hides the HUD, and stays there.
-  local walk = function(step)
+  -- into the code, hides the HUD, and stays there. Lua's `%` is floored,
+  -- so negative deltas wrap without a special case.
+  local walk = function(direction)
     return function()
-      step()
+      if tour then
+        local target = (index - 1 + direction * vim.v.count1) % #tour.steps + 1
+        M.goto_index(target)
+      else
+        M.goto_index(1)
+      end
       M.focus()
     end
   end
-  map("n", "]t", walk(M.next), vim.tbl_extend("force", opts, { desc = "Next debrief step" }))
-  map("n", "[t", walk(M.prev), vim.tbl_extend("force", opts, { desc = "Previous debrief step" }))
-  map("n", "j", walk(M.next), vim.tbl_extend("force", opts, { desc = "Next debrief step" }))
-  map("n", "k", walk(M.prev), vim.tbl_extend("force", opts, { desc = "Previous debrief step" }))
+  map("n", "]t", walk(1), vim.tbl_extend("force", opts, { desc = "Next debrief step" }))
+  map("n", "[t", walk(-1), vim.tbl_extend("force", opts, { desc = "Previous debrief step" }))
+  map("n", "j", walk(1), vim.tbl_extend("force", opts, { desc = "Next debrief step" }))
+  map("n", "k", walk(-1), vim.tbl_extend("force", opts, { desc = "Previous debrief step" }))
+  map("n", "y", function()
+    if not tour then
+      return
+    end
+    local step = tour.steps[index]
+    if not step then
+      return
+    end
+    local ref = M._step_ref(step)
+    vim.fn.setreg("+", ref)
+    notify("Copied " .. ref, vim.log.levels.INFO)
+  end, vim.tbl_extend("force", opts, { desc = "Yank current step file:line" }))
+  map("n", "<LeftMouse>", function()
+    if pending or not win or not vim.api.nvim_win_is_valid(win) then
+      return
+    end
+    local pos = vim.fn.getmousepos()
+    if pos.winid ~= win then
+      return
+    end
+    local step = render.step_at_row(pos.line, last_ranges)
+    if step then
+      M.goto_index(step)
+      M.focus()
+    end
+  end, vim.tbl_extend("force", opts, { desc = "Jump to clicked debrief step" }))
   map("n", "<CR>", function()
-    if tour and jump() then
+    if tour and not pending and jump({ show_why = true }) then
       M.hide({ keep_highlight = true })
     end
   end, vim.tbl_extend("force", opts, { desc = "Jump to debrief step and hide HUD" }))
-  map(
-    "n",
-    "gg",
-    walk(function()
-      M.goto_index(1)
-    end),
-    vim.tbl_extend("force", opts, { desc = "First debrief step" })
-  )
-  map(
-    "n",
-    "G",
-    walk(function()
-      M.goto_index(#(tour and tour.steps or {}))
-    end),
-    vim.tbl_extend("force", opts, { desc = "Last debrief step" })
-  )
+  map("n", "gg", function()
+    M.goto_index(1)
+    M.focus()
+  end, vim.tbl_extend("force", opts, { desc = "First debrief step" }))
+  map("n", "G", function()
+    M.goto_index(#(tour and tour.steps or {}))
+    M.focus()
+  end, vim.tbl_extend("force", opts, { desc = "Last debrief step" }))
   map("n", "q", function()
     M.hide()
   end, vim.tbl_extend("force", opts, { desc = "Hide debrief HUD" }))
@@ -692,9 +645,9 @@ function M.open(opts)
   end
   local lines
   if tour and not pending then
-    lines = M._lines(tour, hud_width(), missing)
+    lines = render.lines(tour, hud_width(), missing)
   else
-    lines = M._pending_lines(hud_width())
+    lines = render.pending_lines(hud_width())
   end
   if win and vim.api.nvim_win_is_valid(win) then
     vim.api.nvim_win_set_config(win, geometry(#lines))
@@ -706,6 +659,10 @@ function M.open(opts)
   -- would paint a second row under the cell the HUD colours away.
   vim.wo[win].cursorline = false
   vim.wo[win].cursorcolumn = false
+  -- The HUD says the why itself; the boxed note in the code would duplicate it.
+  for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+    vim.api.nvim_buf_clear_namespace(bufnr, why_ns, 0, -1)
+  end
   paint()
   if pending then
     start_spinner()
@@ -747,6 +704,7 @@ function M.hide(opts)
   end
   for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
     vim.api.nvim_buf_clear_namespace(bufnr, line_ns, 0, -1)
+    vim.api.nvim_buf_clear_namespace(bufnr, why_ns, 0, -1)
   end
 end
 
@@ -786,6 +744,7 @@ function M.close()
   tour = nil
   index = 1
   missing, missing_count, stale_reason, stale_key = {}, 0, nil, ""
+  visited, last_ranges = {}, {}
 end
 
 return M
