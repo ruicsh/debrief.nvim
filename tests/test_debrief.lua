@@ -197,93 +197,100 @@ local function main()
     vim.fn.setfperm(path, "rwxr-xr-x")
   end
   local fake_orig_path = vim.env.PATH
-  vim.env.PATH = fakebin .. ":" .. fake_orig_path
+  -- The fake agents below are POSIX shell scripts spawned directly; Windows
+  -- cannot spawn them, so the subprocess delivery tests run off Windows only.
+  local function fake_agent_tests()
+    vim.env.PATH = fakebin .. ":" .. fake_orig_path
 
-  -- deliver: a nonzero agent exit is a failure carrying its code.
-  fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nexit 3")
-  prompt_mod.setup({ agent = "opencode" })
-  local delivered, deliver_err
-  prompt_mod.deliver("x", function(sent_ok, sent_err)
-    delivered, deliver_err = sent_ok, sent_err
-  end, fakebin)
-  local failed_done = vim.wait(3000, function()
-    return delivered ~= nil
-  end, 50)
-  eq(failed_done, true, "agent exit reports back")
-  eq(delivered, false, "nonzero agent exit reported as failure")
-  contains(deliver_err or "", "code 3", "agent failure keeps exit code")
+    -- deliver: a nonzero agent exit is a failure carrying its code.
+    fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nexit 3")
+    prompt_mod.setup({ agent = "opencode" })
+    local delivered, deliver_err
+    prompt_mod.deliver("x", function(sent_ok, sent_err)
+      delivered, deliver_err = sent_ok, sent_err
+    end, fakebin)
+    local failed_done = vim.wait(3000, function()
+      return delivered ~= nil
+    end, 50)
+    eq(failed_done, true, "agent exit reports back")
+    eq(delivered, false, "nonzero agent exit reported as failure")
+    contains(deliver_err or "", "code 3", "agent failure keeps exit code")
 
-  -- deliver/request: a successful run is silent, reports completion (the
-  -- tour file exists by then), and still hands off to watch.
-  fake_agent("opencode", "#!/bin/sh\ncat > " .. fake_seen .. "\nprintf 'agent output\\n'\nexit 0")
-  local notified = {}
-  local prev_notify = vim.notify
-  vim.notify = function(msg)
-    table.insert(notified, msg)
+    -- deliver/request: a successful run is silent, reports completion (the
+    -- tour file exists by then), and still hands off to watch.
+    fake_agent("opencode", "#!/bin/sh\ncat > " .. fake_seen .. "\nprintf 'agent output\\n'\nexit 0")
+    local notified = {}
+    local prev_notify = vim.notify
+    vim.notify = function(msg)
+      table.insert(notified, msg)
+    end
+    local requested_path, requested_completed
+    prompt_mod.request(function(path, _, completed)
+      requested_path, requested_completed = path, completed
+    end)
+    local requested_done = vim.wait(3000, function()
+      return requested_path ~= nil
+    end, 50)
+    vim.notify = prev_notify
+    eq(requested_done, true, "request reports back")
+    eq(#notified, 0, "successful request notifies nothing")
+    contains(requested_path or "", ".debrief.json", "successful request still hands off to watch")
+    eq(requested_completed, true, "direct agent request reports completion")
+    contains(table.concat(vim.fn.readfile(fake_seen), "\n"), ".debrief.json", "agent received the tour prompt on stdin")
+
+    -- deliver: stdin adapters (opencode) get the prompt on stdin in the cwd.
+    local stdin_delivered, stdin_completed
+    prompt_mod.deliver("STDIN_MARKER", function(sent_ok, _, completed)
+      stdin_delivered, stdin_completed = sent_ok, completed
+    end, fakebin)
+    local stdin_done = vim.wait(3000, function()
+      return stdin_delivered ~= nil
+    end, 50)
+    eq(stdin_done, true, "stdin delivery reports back")
+    eq(stdin_delivered, true, "stdin delivery reports success")
+    eq(stdin_completed, true, "stdin delivery reports completion")
+    contains(table.concat(vim.fn.readfile(fake_seen), "\n"), "STDIN_MARKER", "stdin adapter receives the prompt")
+
+    -- deliver: argv adapters (claude) get the prompt through {prompt}.
+    fake_agent("claude", "#!/bin/sh\nprintf '%s' \"$4\" > " .. fakebin .. "/argv_seen.txt\nexit 0")
+    prompt_mod.setup({ agent = "claude" })
+    local argv_delivered
+    prompt_mod.deliver("ARGV_MARKER", function(sent_ok)
+      argv_delivered = sent_ok
+    end, fakebin)
+    local argv_done = vim.wait(3000, function()
+      return argv_delivered ~= nil
+    end, 50)
+    eq(argv_done, true, "argv delivery reports back")
+    eq(argv_delivered, true, "argv delivery reports success")
+    eq(
+      table.concat(vim.fn.readfile(fakebin .. "/argv_seen.txt"), "\n"),
+      "ARGV_MARKER",
+      "argv adapter receives the prompt"
+    )
+
+    -- deliver: agent.model expands to the adapter's --model flag pair.
+    fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/args_seen.txt\nexit 0")
+    prompt_mod.setup({ agent = "opencode", model = "test-model-1" })
+    local model_delivered
+    prompt_mod.deliver("MODEL_MARKER", function(sent_ok)
+      model_delivered = sent_ok
+    end, fakebin)
+    local model_done = vim.wait(3000, function()
+      return model_delivered ~= nil
+    end, 50)
+    eq(model_done, true, "model delivery reports back")
+    eq(model_delivered, true, "model delivery reports success")
+    contains(
+      table.concat(vim.fn.readfile(fakebin .. "/args_seen.txt"), "\n"),
+      "--model\ntest-model-1",
+      "model expands to flag plus value"
+    )
+    prompt_mod.setup({ agent = "opencode" })
   end
-  local requested_path, requested_completed
-  prompt_mod.request(function(path, _, completed)
-    requested_path, requested_completed = path, completed
-  end)
-  local requested_done = vim.wait(3000, function()
-    return requested_path ~= nil
-  end, 50)
-  vim.notify = prev_notify
-  eq(requested_done, true, "request reports back")
-  eq(#notified, 0, "successful request notifies nothing")
-  contains(requested_path or "", ".debrief.json", "successful request still hands off to watch")
-  eq(requested_completed, true, "direct agent request reports completion")
-  contains(table.concat(vim.fn.readfile(fake_seen), "\n"), ".debrief.json", "agent received the tour prompt on stdin")
-
-  -- deliver: stdin adapters (opencode) get the prompt on stdin in the cwd.
-  local stdin_delivered, stdin_completed
-  prompt_mod.deliver("STDIN_MARKER", function(sent_ok, _, completed)
-    stdin_delivered, stdin_completed = sent_ok, completed
-  end, fakebin)
-  local stdin_done = vim.wait(3000, function()
-    return stdin_delivered ~= nil
-  end, 50)
-  eq(stdin_done, true, "stdin delivery reports back")
-  eq(stdin_delivered, true, "stdin delivery reports success")
-  eq(stdin_completed, true, "stdin delivery reports completion")
-  contains(table.concat(vim.fn.readfile(fake_seen), "\n"), "STDIN_MARKER", "stdin adapter receives the prompt")
-
-  -- deliver: argv adapters (claude) get the prompt through {prompt}.
-  fake_agent("claude", "#!/bin/sh\nprintf '%s' \"$4\" > " .. fakebin .. "/argv_seen.txt\nexit 0")
-  prompt_mod.setup({ agent = "claude" })
-  local argv_delivered
-  prompt_mod.deliver("ARGV_MARKER", function(sent_ok)
-    argv_delivered = sent_ok
-  end, fakebin)
-  local argv_done = vim.wait(3000, function()
-    return argv_delivered ~= nil
-  end, 50)
-  eq(argv_done, true, "argv delivery reports back")
-  eq(argv_delivered, true, "argv delivery reports success")
-  eq(
-    table.concat(vim.fn.readfile(fakebin .. "/argv_seen.txt"), "\n"),
-    "ARGV_MARKER",
-    "argv adapter receives the prompt"
-  )
-
-  -- deliver: agent.model expands to the adapter's --model flag pair.
-  fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/args_seen.txt\nexit 0")
-  prompt_mod.setup({ agent = "opencode", model = "test-model-1" })
-  local model_delivered
-  prompt_mod.deliver("MODEL_MARKER", function(sent_ok)
-    model_delivered = sent_ok
-  end, fakebin)
-  local model_done = vim.wait(3000, function()
-    return model_delivered ~= nil
-  end, 50)
-  eq(model_done, true, "model delivery reports back")
-  eq(model_delivered, true, "model delivery reports success")
-  contains(
-    table.concat(vim.fn.readfile(fakebin .. "/args_seen.txt"), "\n"),
-    "--model\ntest-model-1",
-    "model expands to flag plus value"
-  )
-  prompt_mod.setup({ agent = "opencode" })
+  if vim.fn.has("win32") == 0 then
+    fake_agent_tests()
+  end
 
   -- deliver: an unknown configured agent fails by name, listing the
   -- supported adapters, and spawns nothing.
