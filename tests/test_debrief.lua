@@ -873,9 +873,9 @@ local function main()
   local stored_step = assert(stored.steps[1])
   eq(stored_step.abs_path, dir .. "/a.ts", "stored tour step resolves into the repo")
   eq(stored.branch, "main", "read keeps the stored branch")
-  local overridden = assert(tour_mod.read(store_dir .. "/tour.json", "/elsewhere"))
+  local overridden = assert(tour_mod.read(store_dir .. "/tour.json", dir .. "-elsewhere"))
   local overridden_step = assert(overridden.steps[1])
-  eq(overridden_step.abs_path, "/elsewhere/a.ts", "explicit read root wins over the stored repo")
+  eq(overridden_step.abs_path, dir .. "-elsewhere/a.ts", "explicit read root wins over the stored repo")
   vim.fn.delete(store_dir, "rf")
 
   -- git is optional: with no git in PATH, lookups degrade instead of throwing.
