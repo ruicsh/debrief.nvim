@@ -56,27 +56,32 @@ opts = {
 }
 ```
 
-Unknown option keys warn by dotted name. Mistyped options warn by name and are ignored, falling back to the default: `hud` must be a table with a corner `position`, a `width` in (0, 1), and a string/table `border`; `agent`/`sidekick` must be tables with string `tool`/`model` and a positive-number `timeout`; `request.sink` must be a function; `silent` must be a boolean; a non-string `path` warns by name. A failed delivery (sink reporting failure or throwing, unknown `tool`, its CLI missing from PATH, nonzero exit — reported with the agent's stderr tail — or exceeding `agent.timeout`) errors with no clipboard fallback; with no sink, no `tool` set, and no supported CLI installed, the prompt is copied to the clipboard instead.
-
 ## Commands
 
-| Command | Action |
-| --- | --- |
-| `:Debrief [open]` | Open HUD at the current step and focus it; if no debrief is loaded, loads the configured path first (step 1, focus stays in the code) |
-| `:Debrief toggle` | Toggle HUD (keeps debrief/step/watch); loads if none in hand; cancels a pending request |
-| `:Debrief load [path]` | Load a debrief, jump to step 1, start watching (explicit path resolves from the current directory, `~` expanded; the default is this branch's store file, falling back to a legacy `.debrief.json` at the git root) |
-| `:Debrief next` / `prev` | Next / previous step (wraps) |
-| `:Debrief first` / `last` | First / last step |
-| `:Debrief request` | Ask the agent for a debrief; watch for its file once delivery succeeds (HUD waits with a spinner, then opens on arrival). Toggle or close while a request is in flight cancels it — killing a direct agent CLI outright; a late reply is ignored |
-| `:Debrief prompt` | Copy the debrief prompt to the clipboard (includes a capped changed-file list in a git repo) |
-| `:Debrief path` | Show the loaded (or configured) debrief path |
-| `:Debrief close` | Hide HUD, forget debrief, stop watching |
+| Command                   | Action                                                                                                                                                                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `:Debrief [open]`         | Open HUD at the current step and focus it; if no debrief is loaded, loads the configured path first (step 1, focus stays in the code)                                                                                                            |
+| `:Debrief toggle`         | Toggle HUD (keeps debrief/step/watch); loads if none in hand; cancels a pending request                                                                                                                                                          |
+| `:Debrief load [path]`    | Load a debrief, jump to step 1, start watching (explicit path resolves from the current directory, `~` expanded; the default is this branch's store file, falling back to a legacy `.debrief.json` at the git root)                              |
+| `:Debrief next` / `prev`  | Next / previous step (wraps)                                                                                                                                                                                                                     |
+| `:Debrief first` / `last` | First / last step                                                                                                                                                                                                                                |
+| `:Debrief request`        | Ask the agent for a debrief; watch for its file once delivery succeeds (HUD waits with a spinner, then opens on arrival). Toggle or close while a request is in flight cancels it — killing a direct agent CLI outright; a late reply is ignored |
+| `:Debrief prompt`         | Copy the debrief prompt to the clipboard (includes a capped changed-file list in a git repo)                                                                                                                                                     |
+| `:Debrief path`           | Show the loaded (or configured) debrief path                                                                                                                                                                                                     |
+| `:Debrief close`          | Hide HUD, forget debrief, stop watching                                                                                                                                                                                                          |
 
-`next`/`prev`/`first`/`last` with no debrief loaded warn and change nothing. An unknown subcommand warns and lists the valid ones; subcommand names complete, and paths after `load` complete as files.
+### HUD keys (buffer-local, while the HUD holds focus):
 
-HUD keys (buffer-local, while the HUD holds focus): `]t`/`j`, `[t`/`k` next/prev (a count, e.g. `3]t`, walks that many steps); `gg`/`G` first/last; `<CR>` jump into the code and hide the HUD (block stays highlighted); `q`/`<Esc>` hide (debrief and step stay loaded, highlight clears). Walking returns focus to the HUD. Clicking a step jumps to it; `y` yanks its `file:line` to the clipboard. Visited steps are dimmed (`DebriefVisited`); the current step's `why` also shows inline in a boxed note below its block in the code while the HUD is hidden (`DebriefWhy`).
-
-The HUD title reads `title (step/total)`; a tour whose stored branch/head no longer match the repo adds `· stale`, and one with missing step files adds `· N missing`. Its body opens with the tour `summary` (capped at three lines) when present, then lists each step as `N. file:line[-end_line]` with the indented `why`, current block highlighted; steps whose files are gone are marked `!`. Height grows with the debrief, capped at 60% of the editor. A jump lands in the opening window if still valid, else the first normal window in the tab, else a new split — never the HUD itself. A missing step file warns, advances the HUD, and leaves the cursor put.
+| Key           | Action                                                        |
+| ------------- | ------------------------------------------------------------- |
+| `]t` / `j`    | Next step (a count, e.g. `3]t`, walks that many steps)        |
+| `[t` / `k`    | Previous step (a count walks that many steps)                 |
+| `gg`          | First step                                                    |
+| `G`           | Last step                                                     |
+| `<CR>`        | Jump into the code and hide the HUD (block stays highlighted) |
+| `q` / `<Esc>` | Hide the HUD (debrief and step stay loaded, highlight clears) |
+| Click a step  | Jump to it                                                    |
+| `y`           | Yank its `file:line` to the clipboard                         |
 
 ## Debrief format
 
@@ -89,8 +94,18 @@ The HUD title reads `title (step/total)`; a tour whose stored branch/head no lon
   "title": "Auth refactor",
   "summary": "Session validation moved into one middleware.",
   "steps": [
-    { "file": "src/api.ts", "line": 42, "end_line": 57, "why": "Entry point: session validated before routing." },
-    { "file": "src/auth/session.ts", "line": 10, "end_line": 34, "why": "Core logic: token check and refresh in one place." }
+    {
+      "file": "src/api.ts",
+      "line": 42,
+      "end_line": 57,
+      "why": "Entry point: session validated before routing."
+    },
+    {
+      "file": "src/auth/session.ts",
+      "line": 10,
+      "end_line": 34,
+      "why": "Core logic: token check and refresh in one place."
+    }
   ]
 }
 ```
@@ -101,15 +116,15 @@ The HUD title reads `title (step/total)`; a tour whose stored branch/head no lon
 
 ## Highlight groups
 
-| Group | Where | Default |
-| --- | --- | --- |
-| `DebriefLine` | Current step's lines in the code | Background-only from `Visual`; syntax foregrounds preserved |
-| `DebriefCurrent` | Current step's block in the HUD | Same spec as `DebriefLine` |
-| `DebriefHudCursor` | Cursor while the HUD is focused | `DebriefCurrent` colours (unset sides from `Normal`), so the cursor merges into the highlighted row |
-| `DebriefTitle` | HUD window title | Links to `Function` |
-| `DebriefTitleDim` | HUD window title while unfocused | Links to `Comment` |
-| `DebriefVisited` | Visited steps in the HUD | Links to `Comment` |
-| `DebriefWhy` | Current step's `why`, shown inline in the code | Links to `Comment` |
+| Group              | Where                                          | Default                                                                                             |
+| ------------------ | ---------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `DebriefLine`      | Current step's lines in the code               | Background-only from `Visual`; syntax foregrounds preserved                                         |
+| `DebriefCurrent`   | Current step's block in the HUD                | Same spec as `DebriefLine`                                                                          |
+| `DebriefHudCursor` | Cursor while the HUD is focused                | `DebriefCurrent` colours (unset sides from `Normal`), so the cursor merges into the highlighted row |
+| `DebriefTitle`     | HUD window title                               | Links to `Function`                                                                                 |
+| `DebriefTitleDim`  | HUD window title while unfocused               | Links to `Comment`                                                                                  |
+| `DebriefVisited`   | Visited steps in the HUD                       | Links to `Comment`                                                                                  |
+| `DebriefWhy`       | Current step's `why`, shown inline in the code | Links to `Comment`                                                                                  |
 
 The other groups are set with `default = true` and re-derived on `:colorscheme`, so your own definitions win; `DebriefHudCursor` is derived from `DebriefCurrent` instead (re-derived whenever the HUD takes focus, so restyle that row and the cursor follows):
 
