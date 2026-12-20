@@ -76,10 +76,25 @@ local function apply_hud_cursor()
     return
   end
   local original = vim.o.guicursor
-  local applied = "n:block-DebriefHudCursor"
-  if original ~= "" then
-    applied = original .. "," .. applied
+  -- Strip `n` from the original entries first: appending a second `n:`
+  -- entry is dropped by older Neovim, which keeps the first entry per mode.
+  local entries = {}
+  for entry in original:gmatch("[^,]+") do
+    local modes, style = entry:match("^([^:]*):(.*)$")
+    if modes and style then
+      local kept = {}
+      for mode in modes:gmatch("[^-]+") do
+        if mode ~= "n" then
+          table.insert(kept, mode)
+        end
+      end
+      if #kept > 0 then
+        table.insert(entries, table.concat(kept, "-") .. ":" .. style)
+      end
+    end
   end
+  table.insert(entries, "n:block-DebriefHudCursor")
+  local applied = table.concat(entries, ",")
   saved_guicursor = original
   applied_guicursor = applied
   vim.o.guicursor = applied
