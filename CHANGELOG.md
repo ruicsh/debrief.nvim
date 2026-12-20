@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.0](https://github.com/ruicsh/debrief.nvim/compare/v1.0.1...v1.1.0) (2026-12-20)
+
+
+### Features
+
+* **debrief:** bound agent runs and surface stale tours ([70f4f45](https://github.com/ruicsh/debrief.nvim/commit/70f4f4564521d21045c9640d32c0723ba9c0fc51))
+* **debrief:** dim visited steps and box the why in code ([85b7ffe](https://github.com/ruicsh/debrief.nvim/commit/85b7ffe3f21daa5d0d3aa3a1893af7f8aa247644))
+
 ## [1.0.1](https://github.com/ruicsh/debrief.nvim/compare/v1.0.0...v1.0.1) (2026-12-20)
 
 
