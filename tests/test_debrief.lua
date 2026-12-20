@@ -172,7 +172,7 @@ local function main()
   tour_mod.setup("/abs/../debrief.json")
   eq(tour_mod.default_path(), "/debrief.json", "default_path keeps non-normalized absolute path")
   tour_mod.setup("~/debrief.json")
-  eq(tour_mod.default_path(), vim.fn.expand("~") .. "/debrief.json", "default_path expands ~")
+  eq(tour_mod.default_path(), vim.fs.normalize(vim.fn.expand("~")) .. "/debrief.json", "default_path expands ~")
   tour_mod.setup(".debrief.json")
 
   -- prompt: names the file, the schema, and the logical ordering rule.
