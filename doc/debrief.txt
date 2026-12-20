@@ -31,11 +31,13 @@ USAGE                                             *debrief-usage*
 
 1. Ask. `:Debrief request` prompts the agent to inspect the diff and
    write the debrief to this repository-and-branch's store file under
-   `stdpath("data")/debrief/`, one waypoint per changed file at
-   minimum, with verified line numbers. Delivery is the
-   custom `request.sink` if set, else the first installed agent CLI
-   (headless, in the background), else the clipboard. The HUD shows
-   a waiting spinner until the debrief arrives.
+   `stdpath("data")/debrief/` (one waypoint per changed file at
+   minimum, with verified line numbers). Debriefs are stored per
+   branch, so switching branches never overwrites or squashes
+   another branch's debrief. Delivery is the custom `request.sink`
+   if set, else the first installed agent CLI (headless, in the
+   background), else the clipboard. The HUD shows a waiting spinner
+   until the debrief arrives, then loads it.
 2. Walk. `:Debrief load` (or just `:Debrief`) loads the debrief, jumps
    to step 1, and watches the file for rewrites. `]t` / `[t` step
    through it, wrapping; closing the HUD keeps the debrief and step.
@@ -53,7 +55,9 @@ If the agent runs outside Neovim, put this in `AGENTS.md` /
      "steps": [{"file": "repo/relative/path", "kind": "core",
      "line": 1, "end_line": 2, "why": "one sentence"}]}
     Order steps logically, verify every line number, and cover
-    every file you changed.
+    every file you changed. For a file you deleted or renamed away,
+    use `"kind": "deleted"` with its old path instead of skipping
+    it.
 
 OPTIONS                                       *debrief-options*
 
@@ -71,7 +75,7 @@ OPTIONS                                       *debrief-options*
       },
       agent = {                 -- direct agent CLI for :Debrief request,
                                 -- spawned headless in a fresh session
-        tool = nil,             -- opencode|claude|codex|copilot|gemini;
+        tool = nil,             -- opencode|claude|codex|copilot|gemini|pi;
                                 -- nil = first installed
         model = nil,            -- passed as the CLI's --model flag;
                                 -- nil = CLI's configured default
@@ -90,6 +94,23 @@ OPTIONS                                       *debrief-options*
                                 -- upstream is the default)
       },
     }
+
+SUPPORTED AGENTS                              *debrief-agents*
+
+`:Debrief request` spawns one of these CLIs headless in a fresh
+session. With `agent.tool` unset, the first installed wins, in
+table order; pin one by setting `agent.tool`. The scope column is
+the permission grant the adapter runs with, as also named in the
+pending HUD and `:checkhealth`.
+
+Agent           `agent.tool`  Permission scope
+------------    ------------  ---------------------------------------------
+OpenCode        "opencode"    `--auto`
+Claude Code     "claude"      `tools: git, Read, Write, Edit`
+Codex           "codex"       `sandbox workspace-write`
+Copilot         "copilot"     `--allow-all-tools`
+Gemini CLI      "gemini"      `--approval-mode=yolo`
+Pi              "pi"          `tools: read, bash, edit, write (no sandbox)`
 
 Unknown keys warn by dotted name. Mistyped options warn by name and
 are ignored, falling back to the default: `hud` must be a table with
@@ -179,7 +200,8 @@ DEBRIEF FORMAT                                *debrief-format*
 three lines).
 `timestamp` (epoch seconds), `repo`, `branch`, `head` (short
 HEAD; `HEAD` alias accepted), and `base` (the ref the round was
-diffed against) name the state the lines refer to. A step
+diffed against) name the state the lines refer to and are kept on
+the debrief object. A step
 `kind` of "deleted" (aliases: other removal spellings,
 `status`) marks a removed file: never reported missing, and
 walking to it lands nowhere but counts visited; the HUD flags
@@ -187,12 +209,13 @@ it with a `[deleted]` tag. Pair debrief with your own git-diff
 plugin for in-buffer before/after if you want it.
 Step paths resolve against the stored `repo` root when present
 (a stored debrief loaded from its own repo resolves against the
-current repo root instead), else the debrief file's directory. Bare
-arrays, aliases (`path`, `lnum`/`start_line`, `endLine`/
-`last_line`, `text`/`explanation`/`description`/`summary`/`title`),
-and numeric-string lines are accepted; values below 1 clamp to 1,
-an `end_line` before `line` clamps to `line`, and a jump past the
-file end clamps to the last line.
+current repo root instead), else the debrief file's directory;
+absolute paths are used as written. Bare arrays, aliases (`path`,
+`lnum`/`start_line`, `endLine`/`last_line`,
+`text`/`explanation`/`description`/`summary`/`title` (first
+present wins)), and numeric-string lines are accepted; values
+below 1 clamp to 1, an `end_line` before `line` clamps to `line`,
+and a jump past the file end clamps to the last line.
 
 A malformed debrief fails the whole load, naming the offending step or
 path. Loading also warns by name when the tour is stale (its stored
@@ -200,7 +223,8 @@ branch/head differ from the repo's) or step files are missing; the
 HUD badges both and re-derives the badges on `BufEnter`/
 `FocusGained`, so a checkout in another terminal is picked up
 without reloading. While watching, an invalid rewrite warns and keeps the old
-debrief; a valid one reloads in place, keeping the current step.
+debrief; a valid one reloads in place, clamped, keeping the
+current step.
 
 HIGHLIGHT GROUPS                               *debrief-highlights*
 
@@ -223,7 +247,8 @@ Group             Where                   Default
 The other groups use `default = true` and re-derive on
 |ColorScheme|, so define any of them yourself (before `setup()`)
 to override it. `DebriefHudCursor` is the exception: it is derived
-from `DebriefCurrent` (re-derived whenever the HUD takes focus):
+from `DebriefCurrent` (re-derived whenever the HUD takes focus, so
+restyle that row and the cursor follows):
 
     vim.api.nvim_set_hl(0, "DebriefTitle", { link = "String" })
 
@@ -232,8 +257,8 @@ REQUIREMENTS                                *debrief-requirements*
 Neovim >= 0.12. git is optional: without it, the default store keys
 off the current directory and relative explicit paths resolve
 against it. For `:Debrief request`, one
-agent CLI is enough (`opencode`, `claude`, `codex`, `copilot`, or
-`gemini`, run headless), or a custom `request.sink`; with neither,
+agent CLI is enough (`opencode`, `claude`, `codex`, `copilot`, `gemini`,
+or `pi`, run headless), or a custom `request.sink`; with neither,
 the prompt goes to the clipboard.
 
 LUA API                                          *debrief-api*
