@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/ruicsh/debrief.nvim/compare/v1.0.0...v1.0.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **hud:** substitute spinner glyph instead of redrawing popup ([dcb5c85](https://github.com/ruicsh/debrief.nvim/commit/dcb5c852a42923129166d3ac6b95eb809d4817c1))
+
 ## 1.0.0 (2026-12-20)
 
 
