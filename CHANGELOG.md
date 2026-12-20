@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0](https://github.com/ruicsh/debrief.nvim/compare/v1.1.0...v1.2.0) (2026-12-20)
+
+
+### Features
+
+* **debrief:** fix review findings and add diff bases ([b98632e](https://github.com/ruicsh/debrief.nvim/commit/b98632ec23c7cfafbd0f97a01bdd30d5c7a964f4))
+* **debrief:** tag deleted steps in HUD ([407a874](https://github.com/ruicsh/debrief.nvim/commit/407a8749de93b5d0dbfb81dc5609f09cddb3318e))
+
 ## [1.1.0](https://github.com/ruicsh/debrief.nvim/compare/v1.0.1...v1.1.0) (2026-12-20)
 
 
