@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.0](https://github.com/ruicsh/debrief.nvim/compare/v1.6.0...v1.7.0) (2026-12-21)
+
+
+### Features
+
+* **debrief:** make hud.devicons opt-in ([d9adcb9](https://github.com/ruicsh/debrief.nvim/commit/d9adcb91235639c9118f528bc2d1fede0b6cd725))
+
 ## [1.6.0](https://github.com/ruicsh/debrief.nvim/compare/v1.5.0...v1.6.0) (2026-12-21)
 
 
