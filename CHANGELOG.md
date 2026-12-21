@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/ruicsh/debrief.nvim/compare/v1.4.1...v1.5.0) (2026-12-21)
+
+
+### Features
+
+* **debrief:** move status icons before filename and dim them ([440ea8c](https://github.com/ruicsh/debrief.nvim/commit/440ea8c5881a4c89c94061e20c0cdd4014b6b81b))
+
 ## [1.4.1](https://github.com/ruicsh/debrief.nvim/compare/v1.4.0...v1.4.1) (2026-12-21)
 
 
