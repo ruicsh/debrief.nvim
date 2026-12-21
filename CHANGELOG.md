@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.6.0](https://github.com/ruicsh/debrief.nvim/compare/v1.5.0...v1.6.0) (2026-12-21)
+
+
+### Features
+
+* **debrief:** add also annex entries and shorten tours ([c677d2a](https://github.com/ruicsh/debrief.nvim/commit/c677d2a65758ecc36c32ee8a4c4562b520ae9df0))
+* **debrief:** dash-bullet also annex rows in HUD ([1f4faf1](https://github.com/ruicsh/debrief.nvim/commit/1f4faf105fee4e59a53b3dc94ce85f7c0608525b))
+* **debrief:** show nvim-web-devicons icons in HUD ([15449e5](https://github.com/ruicsh/debrief.nvim/commit/15449e5d11a44ae0914e84950f56836ef3ac39d5))
+
 ## [1.5.0](https://github.com/ruicsh/debrief.nvim/compare/v1.4.1...v1.5.0) (2026-12-21)
 
 
