@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.4.0](https://github.com/ruicsh/debrief.nvim/compare/v1.3.0...v1.4.0) (2026-12-21)
+
+
+### Features
+
+* **debrief:** add opts.debug logging to :messages ([9fb1742](https://github.com/ruicsh/debrief.nvim/commit/9fb1742deb0537b04d4c50c85837f73d8774da23))
+* **debrief:** colour HUD filenames and dim line ranges ([4dc34d5](https://github.com/ruicsh/debrief.nvim/commit/4dc34d5779547bfb66ac2ba9cde31558e54d788a))
+* **debrief:** handle renamed files and D/M status icons ([3267b06](https://github.com/ruicsh/debrief.nvim/commit/3267b0637ece7a21641096082846983e09e44448))
+
 ## [1.3.0](https://github.com/ruicsh/debrief.nvim/compare/v1.2.0...v1.3.0) (2026-12-20)
 
 
