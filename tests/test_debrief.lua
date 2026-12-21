@@ -2204,8 +2204,9 @@ local function main()
     eq(hud.also_next(), false, "also-next on a step without also is a no-op")
     eq(vim.api.nvim_win_get_cursor(0)[1], 2, "no-op also-next stays on the step")
   end
-  -- devicons: a stubbed nvim-web-devicons paints glyphs in its own
-  -- DevIcon* groups on main and annex rows; hud.devicons=false drops them.
+  -- devicons: off by default; hud.devicons=true paints a stubbed
+  -- nvim-web-devicons' glyphs in its own DevIcon* groups on main and
+  -- annex rows, and hud.devicons=false drops them again.
   do
     package.loaded["nvim-web-devicons"] = {
       get_icon = function(name)
@@ -2215,6 +2216,7 @@ local function main()
         return "F", "DevIconFile"
       end,
     }
+    require("debrief").setup({})
     local iconed = assert(tour_mod.parse({
       title = "Icons",
       steps = {
@@ -2233,6 +2235,13 @@ local function main()
       end
       return collected
     end
+    eq(
+      vim.tbl_contains(hud_lines_now(), " 1. a.ts:1"),
+      true,
+      "hud.devicons defaults to false: no file icon on main row"
+    )
+    require("debrief").setup({ hud = { devicons = true } })
+    hud.goto_index(1)
     for _, win in ipairs(vim.api.nvim_list_wins()) do
       if vim.api.nvim_win_get_config(win).relative ~= "" then
         local icon_buf = vim.api.nvim_win_get_buf(win)

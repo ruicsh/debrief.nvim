@@ -22,7 +22,7 @@ M._devicon_for = icons_mod.for_path
 ---@field position? "top_right"|"top_left"|"bottom_right"|"bottom_left"
 ---@field width? number fraction of the editor width, 0 < width < 1
 ---@field border? string|table border passed to nvim_open_win
----@field devicons? boolean show nvim-web-devicons file icons when installed (default true)
+---@field devicons? boolean show nvim-web-devicons file icons when installed (default false)
 
 ---@class DebriefHudConfig
 ---@field position "top_right"|"top_left"|"bottom_right"|"bottom_left"
@@ -31,7 +31,7 @@ M._devicon_for = icons_mod.for_path
 ---@field devicons boolean
 
 ---@type DebriefHudConfig
-local config = { position = "top_right", width = 0.42, border = "rounded", devicons = true }
+local config = { position = "top_right", width = 0.42, border = "rounded", devicons = false }
 
 ---@type DebriefTour|nil
 local tour
@@ -152,7 +152,7 @@ end
 ---@param o? DebriefHudOpts
 function M.setup(o)
   config =
-    vim.tbl_extend("force", { position = "top_right", width = 0.42, border = "rounded", devicons = true }, o or {})
+    vim.tbl_extend("force", { position = "top_right", width = 0.42, border = "rounded", devicons = false }, o or {})
   local group = vim.api.nvim_create_augroup("debrief.hud", { clear = true })
   vim.api.nvim_create_autocmd("BufWipeout", {
     group = group,
@@ -265,10 +265,10 @@ local function geometry(nlines)
 end
 
 ---The icon resolver render lines take, resolved once per paint via
----debrief.icons, unless `hud.devicons` opts out.
+---debrief.icons, only when `hud.devicons` opts in.
 ---@return fun(path: string): (string, string|nil)|nil
 local function icon_resolver()
-  if config.devicons == false then
+  if config.devicons ~= true then
     return nil
   end
   return icons_mod.resolver()

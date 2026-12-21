@@ -80,7 +80,7 @@ local function devicons_check(out)
   out.start("nvim-web-devicons (optional)")
   local ok, devicons = pcall(require, "nvim-web-devicons")
   if ok and type(devicons) == "table" then
-    out.ok("nvim-web-devicons found; HUD file icons shown unless hud.devicons = false")
+    out.ok("nvim-web-devicons found; HUD file icons shown when hud.devicons = true")
   else
     out.info("nvim-web-devicons not found; HUD shows filenames without file icons")
   end
