@@ -1,6 +1,8 @@
 local M = {}
 
 local notify = require("debrief.notify").notify
+local debug_log = require("debrief.notify").debug
+local debug_enabled = require("debrief.notify").debug_enabled
 local tour_mod = require("debrief.tour")
 
 ---One supported agent CLI's headless invocation. `cmd` runs the request to
@@ -91,9 +93,16 @@ local opts = {}
 
 local DEFAULT_TIMEOUT_SECONDS = 180
 
+---Agent stdout/stderr echoed to `:messages` in debug mode: at most this
+---many lines, each cut to this length, then one suppression line. The
+---spawn/exit/timeout lines are never capped; a streaming CLI otherwise
+---floods the message history (and can trip hit-enter prompts).
+local MAX_DEBUG_OUTPUT_LINES = 100
+local MAX_DEBUG_LINE_LENGTH = 200
+
 ---The in-flight direct agent, so cancel and timeout can kill it instead of
 ---merely ignoring its eventual exit.
----@type { job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean) }|nil
+---@type { name: string, job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean) }|nil
 local active_agent
 
 ---Configured agent timeout in seconds, falling back to the default when
@@ -344,15 +353,54 @@ function M.build(path, root, base)
       vim.list_extend(lines, vs_base)
     end
   end
+  if debug_enabled() then
+    debug_log(
+      string.format("prompt built: path=%s root=%s base=%s changed_files=%d", path, root, tostring(base_ref), #changed)
+    )
+  end
   return table.concat(lines, "\n")
+end
+
+---One agent-output echo for `:messages`, in debug mode only: lines past
+---`MAX_DEBUG_OUTPUT_LINES` collapse into a single suppression line, and
+---long lines are cut to `MAX_DEBUG_LINE_LENGTH`. One logger per spawned
+---session, so a superseded job's late output cannot spend the budget of
+---the session that replaced it (the `stream`/`line` split mirrors the
+---jobstart callbacks).
+---@param name string adapter name, for the log prefix
+---@return fun(stream: string, line: string)
+local function agent_output_logger(name)
+  local shown = 0
+  local capped = false
+  return function(stream, line)
+    if not debug_enabled() then
+      return
+    end
+    if shown >= MAX_DEBUG_OUTPUT_LINES then
+      if not capped then
+        capped = true
+        debug_log(
+          string.format("agent %s output exceeded %d lines; further output suppressed", name, MAX_DEBUG_OUTPUT_LINES)
+        )
+      end
+      return
+    end
+    shown = shown + 1
+    if #line > MAX_DEBUG_LINE_LENGTH then
+      line = line:sub(1, MAX_DEBUG_LINE_LENGTH) .. " [truncated]"
+    end
+    debug_log("agent " .. name .. " " .. stream .. ": " .. line)
+  end
 end
 
 ---Run one headless agent session for `text` in `cwd` and report through
 ---`finish` when it exits: exit 0 is delivery (`completed`, the tour file is
 ---already written by then), anything else is a failure naming the code and
----carrying the tail of its stderr. Stdout is drained and discarded; the
----file the agent writes is the reply. The session is registered as the
----active agent so `M.cancel` and the timeout can kill it for real.
+---carrying the tail of its stderr. Stdout is drained and discarded (in
+---debug mode both streams echo to `:messages`, capped — see
+---`agent_output_logger`); the file the agent writes is the reply. The
+---session is registered as the active agent so `M.cancel` and the timeout
+---can kill it for real.
 ---@param name string adapter name, for errors
 ---@param adapter DebriefAgentAdapter
 ---@param text string
@@ -363,33 +411,52 @@ local function spawn_agent(name, adapter, text, cwd, finish)
     M.cancel()
   end
   local argv = {}
+  -- The same argv for the debug log, with the (huge) prompt redacted.
+  local display_argv = {}
   local has_placeholder = false
   for _, part in ipairs(adapter.cmd) do
     if part == "{prompt}" then
       has_placeholder = true
       table.insert(argv, text)
+      table.insert(display_argv, "<prompt>")
     elseif part == "{model}" then
       if type(opts.model) == "string" then
         table.insert(argv, adapter.model_flag)
         table.insert(argv, opts.model)
+        table.insert(display_argv, adapter.model_flag)
+        table.insert(display_argv, opts.model)
       end
     else
       table.insert(argv, part)
+      table.insert(display_argv, part)
     end
   end
   if not adapter.stdin and not has_placeholder then
     table.insert(argv, text)
+    table.insert(display_argv, "<prompt>")
   end
+  local seconds = timeout_seconds()
   ---@type string[]
   local stderr_lines = {}
-  ---@type { job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean) }
-  local state = { job = 0, timer = nil, finish = finish }
+  ---@type { name: string, job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean) }
+  local state = { name = name, job = 0, timer = nil, finish = finish }
+  local log_output = agent_output_logger(name)
   local job = vim.fn.jobstart(argv, {
     cwd = cwd,
-    on_stdout = function() end,
+    on_stdout = function(_, data)
+      if not debug_enabled() then
+        return
+      end
+      for _, line in ipairs(data or {}) do
+        if line ~= "" then
+          log_output("stdout", line)
+        end
+      end
+    end,
     on_stderr = function(_, data)
       for _, line in ipairs(data or {}) do
         if line ~= "" then
+          log_output("stderr", line)
           table.insert(stderr_lines, line)
           while #stderr_lines > 20 do
             table.remove(stderr_lines, 1)
@@ -398,6 +465,7 @@ local function spawn_agent(name, adapter, text, cwd, finish)
       end
     end,
     on_exit = function(_, code)
+      debug_log(string.format("agent %s exited code=%d", name, code))
       if state.timer then
         state.timer:stop()
         state.timer:close()
@@ -422,12 +490,25 @@ local function spawn_agent(name, adapter, text, cwd, finish)
     end,
   })
   if type(job) ~= "number" or job <= 0 then
+    debug_log("agent " .. name .. ": failed to start (job=" .. tostring(job) .. ")")
     finish(false, "failed to start agent CLI: " .. name)
     return
   end
   state.job = job
   active_agent = state
-  local seconds = timeout_seconds()
+  if debug_enabled() then
+    debug_log(
+      string.format(
+        "agent %s: started job=%d cwd=%s timeout=%ss prompt=%s argv=%s",
+        name,
+        job,
+        cwd,
+        tostring(seconds),
+        adapter.stdin and "stdin" or "argv",
+        table.concat(display_argv, " ")
+      )
+    )
+  end
   local timer = vim.uv.new_timer()
   if timer then
     state.timer = timer
@@ -445,6 +526,9 @@ local function spawn_agent(name, adapter, text, cwd, finish)
           state.timer:close()
           state.timer = nil
         end
+        if debug_enabled() then
+          debug_log(string.format("agent %s timed out after %ss; killing job %d", name, tostring(seconds), job))
+        end
         finish(false, string.format("%s timed out after %ss", name, tostring(seconds)))
         pcall(vim.fn.jobstop, job)
       end)
@@ -454,6 +538,7 @@ local function spawn_agent(name, adapter, text, cwd, finish)
     local ok_send = pcall(vim.fn.chansend, job, text)
     pcall(vim.fn.chanclose, job, "stdin")
     if not ok_send then
+      debug_log("agent " .. name .. ": failed to send the prompt on stdin")
       finish(false, "failed to send the prompt to " .. name)
     end
   else
@@ -472,6 +557,9 @@ function M.cancel()
     return
   end
   active_agent = nil
+  if debug_enabled() then
+    debug_log(string.format("agent %s cancelled; killing job %d", state.name, state.job))
+  end
   if state.timer then
     state.timer:stop()
     state.timer:close()
@@ -497,6 +585,7 @@ function M.deliver(text, done, cwd)
   ---@param completed? boolean
   local function finish(ok, err, completed)
     if finished then
+      debug_log("deliver: ignoring a late duplicate finish")
       return
     end
     finished = true
@@ -504,6 +593,7 @@ function M.deliver(text, done, cwd)
   end
 
   if opts.sink then
+    debug_log("deliver: custom request sink")
     local ok, ret = pcall(opts.sink, text, finish)
     if not ok then
       finish(false, ret)
@@ -515,12 +605,14 @@ function M.deliver(text, done, cwd)
 
   local name, resolve_err = M.resolve_agent()
   if resolve_err then
+    debug_log("deliver: agent resolve failed: " .. resolve_err)
     finish(false, resolve_err)
     return
   end
   if not name then
     -- No supported agent CLI in this Neovim: the prompt still reaches any
     -- external agent through the clipboard, which is the whole request.
+    debug_log("deliver: no agent CLI found, copying prompt to the clipboard")
     vim.fn.setreg("+", text)
     notify("no supported agent CLI found; debrief prompt copied to the clipboard", vim.log.levels.WARN)
     finish(true)
@@ -529,6 +621,7 @@ function M.deliver(text, done, cwd)
   local adapter = adapters[name]
   if vim.fn.executable(adapter.cmd[1]) ~= 1 then
     local err = string.format("agent CLI %q (%s) not found in PATH", name, adapter.cmd[1])
+    debug_log("deliver: " .. err)
     finish(false, err)
     return
   end

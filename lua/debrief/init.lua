@@ -6,6 +6,8 @@ local prompt_mod = require("debrief.prompt")
 local watch_mod = require("debrief.watch")
 local config_mod = require("debrief.config")
 local notify = require("debrief.notify").notify
+local debug_log = require("debrief.notify").debug
+local debug_enabled = require("debrief.notify").debug_enabled
 
 local initialized = false
 
@@ -23,8 +25,10 @@ local function restore_prev_watch()
   pending_prev_watch = nil
   local prev_path = prev and prev.path or nil
   if prev_path then
+    debug_log("request settled without a tour: restoring previous watch " .. prev_path)
     watch_mod.start(prev_path, prev and prev.root or nil)
   else
+    debug_log("request settled without a tour: no previous watch to restore")
     watch_mod.stop()
   end
 end
@@ -65,8 +69,12 @@ function M.load(path)
     end
   end
   local root = store_root(target)
+  if debug_enabled() then
+    debug_log(string.format("load: %s (root=%s)", target, tostring(root)))
+  end
   local tour, err = tour_mod.read(target, root)
   if not tour then
+    debug_log("load failed: " .. tostring(err))
     notify(tostring(err), vim.log.levels.ERROR)
     return false
   end
@@ -91,8 +99,13 @@ end
 ---from the keyboard; each walk step jumps the code and returns focus here.
 ---@return boolean opened
 function M.open()
-  if not hud.tour() then
+  local loaded = hud.tour()
+  if not loaded then
+    debug_log("open: no tour loaded, loading the default path")
     return M.load()
+  end
+  if debug_enabled() then
+    debug_log(string.format("open: step %d/%d path=%s", hud.index(), #loaded.steps, loaded.path))
   end
   hud.goto_index(hud.index())
   return hud.open({ focus = true })
@@ -114,10 +127,12 @@ local function settle_delivery(path, completed, baseline)
     completed = true
   end
   if not completed then
+    debug_log("request delivered (not completed): watching " .. path .. " for the tour file")
     pending_prev_watch = nil
     return
   end
   if content == nil then
+    debug_log("request completed but no tour file at " .. path)
     notify("Agent finished but wrote no debrief at " .. path, vim.log.levels.ERROR)
     hud.clear_pending()
     restore_prev_watch()
@@ -126,6 +141,7 @@ local function settle_delivery(path, completed, baseline)
   local current = hud.tour()
   local already = pre_content ~= nil and pre_content == content and current ~= nil and current.path == path
   if already then
+    debug_log("request completed: tour at " .. path .. " unchanged, already loaded")
     pending_prev_watch = nil
     hud.clear_pending()
     hud.goto_index(hud.index())
@@ -134,11 +150,13 @@ local function settle_delivery(path, completed, baseline)
   end
   watch_mod.invalidate_content()
   if watch_mod.reload_if_changed(path) then
+    debug_log("request completed: loaded tour at " .. path)
     pending_prev_watch = nil
     notify("Debrief updated", vim.log.levels.INFO)
     hud.goto_index(hud.index())
     hud.open({ focus = true })
   else
+    debug_log("request completed: reload of " .. path .. " failed, restoring previous watch")
     hud.clear_pending()
     restore_prev_watch()
   end
@@ -178,16 +196,35 @@ function M.request(base)
   -- a previous round's file may sit at the path.
   local path, root = prompt_mod.context()
   local baseline = watch_mod.read_raw(path)
+  if debug_enabled() then
+    debug_log(
+      string.format(
+        "request: gen=%d path=%s root=%s base=%s baseline=%s",
+        gen,
+        path,
+        root,
+        tostring(base),
+        baseline ~= nil and "present" or "absent"
+      )
+    )
+  end
   hud.show_pending(pending_label())
   prompt_mod.request(path, root, function(delivered_path, _, completed)
     if gen ~= request_gen then
+      if debug_enabled() then
+        debug_log(string.format("request gen=%d: ignoring late delivery (current gen=%d)", gen, request_gen))
+      end
       return
     end
     settle_delivery(delivered_path, completed, baseline)
   end, function()
     if gen ~= request_gen then
+      if debug_enabled() then
+        debug_log(string.format("request gen=%d: ignoring late failure (current gen=%d)", gen, request_gen))
+      end
       return
     end
+    debug_log("request failed: delivery reported failure, clearing pending")
     pending_prev_watch = nil
     hud.clear_pending()
   end, base)
@@ -195,6 +232,7 @@ end
 
 ---Close the HUD, forget the tour, and stop watching its file.
 function M.close()
+  debug_log("close: cancelling any request, stopping the watch, forgetting the tour")
   request_gen = request_gen + 1
   prompt_mod.cancel()
   pending_prev_watch = nil
@@ -210,6 +248,7 @@ end
 ---@return boolean visible true when the HUD is shown after the toggle
 function M.toggle()
   if hud.is_pending() then
+    debug_log("toggle: cancelling the pending request")
     request_gen = request_gen + 1
     prompt_mod.cancel()
     restore_prev_watch()
@@ -217,6 +256,7 @@ function M.toggle()
     return hud.is_open()
   end
   if hud.is_open() then
+    debug_log("toggle: hiding the HUD (tour, step, and watch kept)")
     hud.hide()
     return false
   end
@@ -224,6 +264,7 @@ function M.toggle()
     return M.open()
   end
   if watch_mod.path() then
+    debug_log("toggle: no tour in hand but a watch is running; stopping it")
     request_gen = request_gen + 1
     pending_prev_watch = nil
     watch_mod.stop()
@@ -307,7 +348,11 @@ table.sort(subcommand_names)
 ---so the dispatch is callable without registering the command.
 ---@param fargs string[]
 function M._command(fargs)
-  local run = subcommands[fargs[1] or "open"]
+  local name = fargs[1] or "open"
+  if debug_enabled() then
+    debug_log("command: " .. name .. (fargs[2] and (" " .. fargs[2]) or ""))
+  end
+  local run = subcommands[name]
   if run then
     run(fargs[2])
     return
@@ -363,7 +408,7 @@ end
 
 ---Attach debrief to a walkthrough loop: the agent writes a JSON tour of
 ---its round, the HUD walks it in logical order.
----@param opts? { path?: string, silent?: boolean, hud?: DebriefHudOpts, agent?: { tool?: string, model?: string, timeout?: number }, sidekick?: { tool?: string, model?: string, timeout?: number }, request?: { sink?: DebriefRequestOpts["sink"], base?: string } }
+---@param opts? { path?: string, silent?: boolean, debug?: boolean, hud?: DebriefHudOpts, agent?: { tool?: string, model?: string, timeout?: number }, sidekick?: { tool?: string, model?: string, timeout?: number }, request?: { sink?: DebriefRequestOpts["sink"], base?: string } }
 ---`path` is the tour file (absolute, or relative to the git root); unset, the
 ---tour lives in the per-(repository, branch) store under the data dir. `hud`
 ---places the floating HUD. `agent.tool` names the direct headless agent
@@ -374,7 +419,9 @@ end
 ---agent with a function that receives the prompt. `request.base` names the
 ---ref a round is diffed against (an explicit `:Debrief request <base>` arg
 ---wins; the upstream is the default). `silent` mutes info and warnings;
----errors still show. The caller's table is never mutated.
+---errors still show. `debug` echoes diagnostic lines (loads, watches,
+---requests, steps, agent spawn/exit/output) to `:messages`.
+---The caller's table is never mutated.
 function M.setup(opts)
   -- plugin/debrief.lua calls setup() with no opts after the user's
   -- config has already called setup(opts); skip it so config is not reset.
@@ -391,6 +438,7 @@ function M.setup(opts)
 
   opts = config_mod.validate(opts)
 
+  debug_log("setup: debug logging on")
   tour_mod.setup(opts and opts.path)
   hud.setup(opts and opts.hud)
   prompt_mod.setup({

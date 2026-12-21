@@ -79,7 +79,7 @@ function M.validate(opts)
   local unknown = {}
   collect_unknown(
     out,
-    { path = true, silent = true, hud = true, agent = true, sidekick = true, request = true },
+    { path = true, silent = true, debug = true, hud = true, agent = true, sidekick = true, request = true },
     "",
     unknown
   )
@@ -98,6 +98,10 @@ function M.validate(opts)
   if out.silent ~= nil and type(out.silent) ~= "boolean" then
     notify(string.format("debrief option silent must be a boolean, got %s", type(out.silent)), vim.log.levels.WARN)
     out.silent = nil
+  end
+  if out.debug ~= nil and type(out.debug) ~= "boolean" then
+    notify(string.format("debrief option debug must be a boolean, got %s", type(out.debug)), vim.log.levels.WARN)
+    out.debug = nil
   end
   if out.hud ~= nil then
     if type(out.hud) ~= "table" then

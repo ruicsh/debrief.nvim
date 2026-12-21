@@ -6,6 +6,8 @@ local M = {}
 local hud = require("debrief.hud")
 local tour_mod = require("debrief.tour")
 local notify = require("debrief.notify").notify
+local debug_log = require("debrief.notify").debug
+local debug_enabled = require("debrief.notify").debug_enabled
 
 -- EmmyLua has no uv handle types; luv handles are userdata.
 ---@type userdata|nil
@@ -56,6 +58,9 @@ end
 
 ---Stop watching the tour file for agent rewrites.
 function M.stop()
+  if watched_path and debug_enabled() then
+    debug_log("watch stop: " .. watched_path)
+  end
   if watch_timer then
     watch_timer:stop()
     watch_timer:close()
@@ -76,8 +81,20 @@ end
 ---@return boolean reloaded
 function M.reload_if_changed(path)
   local content = M.read_raw(path)
-  if not content or content == watched_content then
+  if not content then
+    if debug_enabled() then
+      debug_log("watch reload " .. path .. ": file missing or unreadable")
+    end
     return false
+  end
+  if content == watched_content then
+    if debug_enabled() then
+      debug_log("watch reload " .. path .. ": unchanged")
+    end
+    return false
+  end
+  if debug_enabled() then
+    debug_log("watch reload " .. path .. ": changed, reloading")
   end
   local tour, err = tour_mod.read(path, watched_root)
   if not tour then
@@ -101,6 +118,9 @@ function M.start(path, root)
   watched_root = root
   watched_content = M.read_raw(path)
   local dir = vim.fn.fnamemodify(path, ":h")
+  if debug_enabled() then
+    debug_log(string.format("watch start: %s (dir=%s, file exists=%s)", path, dir, tostring(watched_content ~= nil)))
+  end
   vim.fn.mkdir(dir, "p")
   watch_handle = vim.uv.new_fs_event()
   if not watch_handle then

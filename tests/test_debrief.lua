@@ -713,6 +713,47 @@ local function main()
       "argv adapter receives the prompt"
     )
 
+    -- debug: the spawned-argv log redacts the prompt, so its text never
+    -- reaches :messages even though argv adapters carry it in argv itself.
+    require("debrief.notify").setup({ debug = true })
+    prompt_mod.setup({ agent = "claude" })
+    local secret_delivered
+    prompt_mod.deliver("PROMPT_SECRET_SENTINEL", function(sent_ok)
+      secret_delivered = sent_ok
+    end, fakebin)
+    eq(
+      vim.wait(3000, function()
+        return secret_delivered ~= nil
+      end, 50),
+      true,
+      "debug argv agent reports back"
+    )
+    eq(secret_delivered, true, "debug argv delivery succeeds")
+    local debug_messages = vim.api.nvim_exec2("messages", { output = true }).output
+    contains(debug_messages, "<prompt>", "debug argv log shows the redacted prompt placeholder")
+    eq(debug_messages:find("PROMPT_SECRET_SENTINEL", 1, true), nil, "prompt text never reaches :messages")
+
+    -- debug: a streaming agent's output is capped, collapsing past the
+    -- cap into one suppression line instead of flooding :messages.
+    fake_agent("claude", "#!/bin/sh\nfor i in $(seq 1 150); do echo spam-$i; done\nexit 0")
+    prompt_mod.setup({ agent = "claude" })
+    local spam_delivered
+    prompt_mod.deliver("x", function(sent_ok)
+      spam_delivered = sent_ok
+    end, fakebin)
+    eq(
+      vim.wait(3000, function()
+        return spam_delivered ~= nil
+      end, 50),
+      true,
+      "spammy debug agent reports back"
+    )
+    eq(spam_delivered, true, "spammy debug delivery succeeds")
+    debug_messages = vim.api.nvim_exec2("messages", { output = true }).output
+    contains(debug_messages, "further output suppressed", "agent output past the cap collapses to one line")
+    eq(debug_messages:find("spam%-150", 1, false), nil, "agent output past the cap is not echoed")
+    require("debrief.notify").setup({})
+
     -- deliver: the pi adapter runs --print with no session and the
     -- read/bash/edit/write tool allowlist, prompt last through {prompt}.
     -- The fake reads stdin to EOF first, like real pi with piped stdin:
@@ -886,6 +927,36 @@ local function main()
   eq(caller_opts.agent.tool, 123, "setup does not mutate caller agent opts")
   eq(caller_opts.request.base, "--evil", "setup does not mutate caller request opts")
   contains(table.concat(warnings, "\n"), "request.base", "option-shaped request.base warns by name")
+
+  -- opts.debug: a boolean switch for diagnostic lines in :messages.
+  -- Debug lines bypass vim.notify (here: a captured stub) and `silent`;
+  -- a non-boolean debug warns by name and stays off.
+  warnings = {}
+  vim.notify = function(msg)
+    table.insert(warnings, msg)
+  end
+  require("debrief").setup({ debug = true, silent = true })
+  vim.notify = orig_notify
+  eq(#warnings, 0, "debug option accepted without unknown-option warning")
+  eq(require("debrief.notify").debug_enabled(), true, "debug option switches logging on")
+  require("debrief.notify").debug("debug-marker-on")
+  local messages = vim.api.nvim_exec2("messages", { output = true }).output
+  contains(messages, "[debrief] debug-marker-on", "debug line lands in :messages even when silent")
+  require("debrief")._command({ "path" })
+  messages = vim.api.nvim_exec2("messages", { output = true }).output
+  contains(messages, "command: path", "commands log to :messages when debug is on")
+  warnings = {}
+  vim.notify = function(msg)
+    table.insert(warnings, msg)
+  end
+  ---@diagnostic disable-next-line: param-type-mismatch
+  require("debrief").setup({ debug = "yes" })
+  vim.notify = orig_notify
+  contains(warnings[1] or "", "debug must be a boolean", "non-boolean debug warns by name")
+  eq(require("debrief.notify").debug_enabled(), false, "non-boolean debug stays off")
+  require("debrief.notify").debug("debug-marker-off")
+  messages = vim.api.nvim_exec2("messages", { output = true }).output
+  eq(messages:find("debug-marker-off", 1, true), nil, "no debug lines in :messages while debug is off")
 
   local sent
   require("debrief").setup({

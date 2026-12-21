@@ -1,6 +1,8 @@
 local M = {}
 
 local notify = require("debrief.notify").notify
+local debug_log = require("debrief.notify").debug
+local debug_enabled = require("debrief.notify").debug_enabled
 local tour_mod = require("debrief.tour")
 local render = require("debrief.render")
 local cursor = require("debrief.cursor")
@@ -435,6 +437,9 @@ local function jump(opts)
   if step.kind == "deleted" then
     -- The round removed this file: there is no code to land on. The step
     -- still counts as visited; the HUD block and its why carry the stop.
+    if debug_enabled() then
+      debug_log(string.format("step %d/%d: deleted file %s, no jump", index, #tour.steps, step.file))
+    end
     clear_step_marks()
     return true
   end
@@ -483,6 +488,18 @@ local function jump(opts)
       virt_lines_above = false,
       priority = 100,
     })
+  end
+  if debug_enabled() then
+    debug_log(
+      string.format(
+        "jump: step %d/%d %s:%d why_box=%s",
+        index,
+        #tour.steps,
+        step.file,
+        first_row,
+        tostring(show_why and why:match("%S") ~= nil)
+      )
+    )
   end
   return true
 end
@@ -575,6 +592,9 @@ function M.refresh_status()
   local prev_stale, prev_missing, prev_count = stale_reason, missing, missing_count
   refresh_status_values(true)
   if stale_reason ~= prev_stale or missing_count ~= prev_count or not same_missing(missing, prev_missing) then
+    if debug_enabled() then
+      debug_log(string.format("status changed: stale=%s missing=%d", tostring(stale_reason), missing_count))
+    end
     redraw()
     apply_title(vim.api.nvim_get_current_win() == win)
   end
@@ -600,6 +620,19 @@ function M.set_tour(t, opts)
   else
     index = 1
     visited = {}
+  end
+  if debug_enabled() then
+    debug_log(
+      string.format(
+        "tour loaded: %q, %d step(s), path=%s root=%s stale=%s missing=%d",
+        t.title,
+        #t.steps,
+        t.path,
+        t.root,
+        tostring(stale_reason),
+        missing_count
+      )
+    )
   end
   redraw()
   return { stale = stale_reason, missing = missing, missing_count = missing_count }
@@ -774,6 +807,9 @@ end
 function M.show_pending(label)
   pending = true
   pending_label = type(label) == "string" and label ~= "" and label or nil
+  if debug_enabled() then
+    debug_log("pending: waiting for the agent" .. (pending_label and (" (" .. pending_label .. ")") or ""))
+  end
   start_spinner()
   M.open({ focus = false })
 end
@@ -781,6 +817,7 @@ end
 ---Clear the waiting state: repaint the tour when one is loaded, else hide
 ---the HUD window (nothing to show until the tour arrives).
 function M.clear_pending()
+  debug_log("pending cleared")
   pending = false
   pending_label = nil
   stop_spinner()
