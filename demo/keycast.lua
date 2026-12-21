@@ -192,9 +192,11 @@ local hud_descs = {
   ["Jump to clicked debrief step"] = true,
   ["Jump to debrief step and hide HUD"] = true,
   ["Last debrief step"] = true,
+  ["Next also location in step"] = true,
   ["Next debrief step"] = true,
+  ["Previous also location in step"] = true,
   ["Previous debrief step"] = true,
-  ["Yank current step file:line"] = true,
+  ["Yank current location file:line"] = true,
 }
 
 ---Whether a `maparg` result is a buffer-local HUD key.

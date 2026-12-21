@@ -5,8 +5,10 @@
 #                        src/api.ts modified in the working tree, src/db.ts
 #                        staged with a retry loop, src/http.ts renamed to
 #                        src/fetcher.ts (staged), and the unused
-#                        src/legacy-orders.ts stub deleted (staged) — so
-#                        the tour exercises the M/D status icons too.
+#                        src/legacy-orders.ts stub deleted (staged), and
+#                        endpoint/retry tests added under test/ (staged) —
+#                        so the tour exercises the M/D status icons and the
+#                        `also` annex entries those tests fold into.
 #
 # The agent's tour of that round is generated below into
 # demo/work/demo-tour.json, outside the store. demo/simulated-agent.lua
@@ -155,6 +157,35 @@ export async function cancelOrder(orderId: string): Promise<void> {
 }
 EOF
 
+# The round's tests: folded into the tour as `also` annex entries on the
+# steps they cover (listOrders on step 1, both retry paths on step 3), so
+# the recording can cycle them with ]f without extra tour steps.
+mkdir -p test
+
+cat > test/api.test.ts <<'EOF'
+import { listOrders } from "../src/api";
+
+test("listOrders filters by status", async () => {
+  const orders = await listOrders("u1", "open");
+  expect(orders).toHaveLength(2);
+});
+EOF
+
+cat > test/db.test.ts <<'EOF'
+import { query } from "../src/db";
+
+test("returns on the first success", async () => {
+  const row = await query("SELECT 1");
+  expect(row).toEqual({ ok: true });
+});
+
+test("retries with backoff, then rethrows", async () => {
+  await expect(query("SELECT 1")).rejects.toThrow();
+});
+EOF
+
+git add test/api.test.ts test/db.test.ts
+
 # Drop any store from a previous take for this repository (keyed by its
 # previous and this run's root commits: lua/debrief/tour.lua, sha256 of the
 # root commit, first 16 hex digits, plus the sanitized branch), so the
@@ -189,6 +220,7 @@ tour = {
             "line": 12,
             "end_line": 17,
             "why": "Entry point: listOrders gains an optional status filter, threaded into the request URL.",
+            "also": [{"file": "test/api.test.ts", "line": 3, "end_line": 6}],
         },
         {
             "file": "src/api.ts",
@@ -200,7 +232,11 @@ tour = {
             "file": "src/db.ts",
             "line": 10,
             "end_line": 13,
-            "why": "Core logic: query retries the pooled query, returning on the first success.",
+            "why": "Core logic: query retries the pooled query, returning on the first success. Both retry paths are tested in the annexed tests.",
+            "also": [
+                {"file": "test/db.test.ts", "line": 3, "end_line": 6},
+                {"file": "test/db.test.ts", "line": 8, "end_line": 10},
+            ],
         },
         {
             "file": "src/db.ts",

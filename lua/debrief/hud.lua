@@ -4,6 +4,7 @@ local notify = require("debrief.notify").notify
 local debug_log = require("debrief.notify").debug
 local debug_enabled = require("debrief.notify").debug_enabled
 local tour_mod = require("debrief.tour")
+local annex = require("debrief.annex")
 local render = require("debrief.render")
 local cursor = require("debrief.cursor")
 
@@ -31,11 +32,17 @@ local config = { position = "top_right", width = 0.42, border = "rounded" }
 ---@type DebriefTour|nil
 local tour
 local index = 1
+---Annex location within the current step: 0 is the step's main file,
+---1..N are its `also` entries. Step walks land on 0; only the also-cycle
+---and clicks on annex rows move it.
+local subindex = 0
 ---Steps of the loaded tour whose files are gone, and why the tour may no
 ---longer describe the code; both recomputed in `set_tour`.
 ---@type table<number, boolean>
 local missing = {}
 local missing_count = 0
+---@type table<number, table<number, boolean>>
+local missing_also = {}
 ---@type string|nil
 local stale_reason
 ---Memo of the last tour meta `stale_reason` was computed for (root, branch,
@@ -49,6 +56,10 @@ local visited = {}
 ---Row ranges of the last painted tour lines, for mouse-click lookup.
 ---@type { first: number, last: number }[]
 local last_ranges = {}
+---Annex rows of the last painted tour lines (render's sixth return), for
+---mouse-click sub-location lookup and the HUD cursor row.
+---@type table[]
+local last_also_rows = {}
 ---True while a tour request is in flight: the HUD shows the waiting state
 ---instead of the tour (which `set_tour` replaces it with on arrival).
 local pending = false
@@ -104,7 +115,12 @@ local function title_text()
     return " Waiting… "
   end
   if tour then
-    local text = string.format(" %s (%d/%d)", tour.title, index, #tour.steps)
+    local text = string.format(" %s (%d/%d", tour.title, index, #tour.steps)
+    local step = tour.steps[index]
+    if step and annex.count(step) > 1 then
+      text = text .. string.format(" · %d/%d", subindex + 1, annex.count(step))
+    end
+    text = text .. ")"
     if stale_reason then
       text = text .. " · stale"
     end
@@ -259,15 +275,19 @@ local function paint()
   local line_ranges = {}
   ---@type { row: integer, col_start: integer, col_end: integer, group: string|nil }[]
   local statuses = {}
+  ---@type table[]
+  local also_rows = {}
   if tour and not pending then
     local ranges
-    lines, ranges, files, line_ranges, statuses = render.lines(tour, width, missing)
+    lines, ranges, files, line_ranges, statuses, also_rows = render.lines(tour, width, missing, missing_also)
     last_ranges = ranges
+    last_also_rows = also_rows
     cur = ranges[index]
   else
     -- No step rows on screen while waiting: stale ranges from a previous
     -- tour must not resolve clicks (or anything else) against this paint.
     last_ranges = {}
+    last_also_rows = {}
     lines = render.pending_lines(width, nil, pending_label)
   end
   vim.bo[buf].modifiable = true
@@ -327,7 +347,42 @@ local function paint()
         })
       end
     end
-    vim.api.nvim_win_set_cursor(win, { cur.first, 0 })
+    -- Annex rows carry the same three spans as main location lines, but
+    -- the filename dims via DebriefAlsoFile instead of DebriefFile.
+    for _, entry in ipairs(also_rows) do
+      if entry.file_col_end > entry.file_col_start then
+        vim.api.nvim_buf_set_extmark(buf, hud_ns, entry.row - 1, entry.file_col_start, {
+          end_row = entry.row - 1,
+          end_col = entry.file_col_end,
+          hl_group = "DebriefAlsoFile",
+          priority = 110,
+        })
+      end
+      if entry.status_group then
+        vim.api.nvim_buf_set_extmark(buf, hud_ns, entry.row - 1, entry.status_col_start, {
+          end_row = entry.row - 1,
+          end_col = entry.status_col_end,
+          hl_group = entry.status_group,
+          priority = 110,
+        })
+      end
+      if entry.range_col_end > entry.range_col_start then
+        vim.api.nvim_buf_set_extmark(buf, hud_ns, entry.row - 1, entry.range_col_start, {
+          end_row = entry.row - 1,
+          end_col = entry.range_col_end,
+          hl_group = "DebriefLineRange",
+          priority = 110,
+        })
+      end
+    end
+    -- Cursor sits on the current location row: main line, or its annex row.
+    local cursor_row = cur.first
+    for _, entry in ipairs(also_rows) do
+      if entry.step == index and entry.sub == subindex then
+        cursor_row = entry.row
+      end
+    end
+    vim.api.nvim_win_set_cursor(win, { cursor_row, 0 })
   end
 end
 
@@ -346,7 +401,7 @@ local function redraw()
   local width = vim.api.nvim_win_get_width(win)
   local lines
   if tour and not pending then
-    lines = render.lines(tour, width, missing)
+    lines = render.lines(tour, width, missing, missing_also)
   else
     lines = render.pending_lines(width, nil, pending_label)
   end
@@ -424,6 +479,14 @@ local function landing_window()
   return vim.api.nvim_get_current_win()
 end
 
+---Location the HUD currently points at: the step's main file, or its
+---`also`[subindex] annex entry when subindex is past the main file.
+---@return DebriefStep|DebriefAlso|nil loc
+local function current_location()
+  local step = tour and tour.steps[index] or nil
+  return annex.at(step, subindex)
+end
+
 ---Jump the landing window to the current step and highlight its lines there.
 ---@param opts? { show_why?: boolean } nil shows the why note only while the HUD is hidden
 ---@return boolean jumped
@@ -435,27 +498,33 @@ local function jump(opts)
   if not step then
     return false
   end
-  if step.kind == "deleted" then
+  -- The annex entry under the cursor lands where it points; the step's
+  -- why still explains the group either way.
+  local loc = current_location()
+  if not loc then
+    return false
+  end
+  if loc.kind == "deleted" then
     -- The round removed this file: there is no code to land on. The step
     -- still counts as visited; the HUD block and its why carry the stop.
     if debug_enabled() then
-      debug_log(string.format("step %d/%d: deleted file %s, no jump", index, #tour.steps, step.file))
+      debug_log(string.format("step %d/%d: deleted file %s, no jump", index, #tour.steps, loc.file))
     end
     clear_step_marks()
     return true
   end
-  if vim.fn.filereadable(step.abs_path) == 0 then
-    notify(string.format("Step %d: file not found: %s", index, step.file), vim.log.levels.WARN)
+  if vim.fn.filereadable(loc.abs_path) == 0 then
+    notify(string.format("Step %d: file not found: %s", index, loc.file), vim.log.levels.WARN)
     return false
   end
   local target = landing_window()
-  local bufnr = vim.fn.bufadd(step.abs_path)
+  local bufnr = vim.fn.bufadd(loc.abs_path)
   vim.api.nvim_win_set_buf(target, bufnr)
   vim.api.nvim_set_current_win(target)
   local last = math.max(1, vim.api.nvim_buf_line_count(bufnr))
   -- Agent line numbers can drift past the file end; clamp before marking.
-  local first_row = math.min(step.line, last)
-  local last_row = math.min(step.end_line or step.line, last)
+  local first_row = math.min(loc.line, last)
+  local last_row = math.min(loc.end_line or loc.line, last)
   if last_row < first_row then
     last_row = first_row
   end
@@ -496,7 +565,7 @@ local function jump(opts)
         "jump: step %d/%d %s:%d why_box=%s",
         index,
         #tour.steps,
-        step.file,
+        loc.file,
         first_row,
         tostring(show_why and why:match("%S") ~= nil)
       )
@@ -505,22 +574,82 @@ local function jump(opts)
   return true
 end
 
----Jump to step `i` (clamped), redraw the HUD around it, and leave focus in
----the code with the cursor on the step.
+---Jump to one location (clamped): step `i`, sub-location `sub` (0 is the
+---step's main file, 1..N its `also` entries), redraw the HUD around it,
+---and leave focus in the code with the cursor on the location.
 ---@param i number
+---@param sub? number
 ---@return boolean moved
-function M.goto_index(i)
+function M.goto_location(i, sub)
   if not tour then
     notify("No debrief loaded; run :Debrief load or :Debrief request first", vim.log.levels.WARN)
     return false
   end
   index = math.floor(math.max(1, math.min(i, #tour.steps)))
+  subindex = annex.clamp(tour.steps[index], sub)
   local jumped = jump()
   if jumped then
     visited[index] = true
   end
   redraw()
   return jumped
+end
+
+---Jump to step `i` (clamped) at its main file, redraw the HUD around it,
+---and leave focus in the code with the cursor on the step.
+---@param i number
+---@return boolean moved
+function M.goto_index(i)
+  return M.goto_location(i, 0)
+end
+
+---Cycle annex locations within the current step only: main file and
+---`also` entries in order, wrapping at both ends, skipping deleted and
+---missing locations so a cycle never dead-ends on a gone file. Step walks
+---(`next`/`prev`) never enter the annex; this is the opt-in visit.
+---@param direction integer 1 forward, -1 back
+---@param count? number
+---@return boolean moved
+local function cycle_also(direction, count)
+  if not tour then
+    return M.goto_index(1)
+  end
+  local step = tour.steps[index]
+  if not step or #annex.entries(step) == 0 then
+    return false
+  end
+  local next_sub = annex.cycle(step, subindex, direction, count, missing[index] == true, missing_also[index])
+  if next_sub == nil then
+    return false
+  end
+  subindex = next_sub
+  local jumped = jump()
+  if jumped then
+    visited[index] = true
+  end
+  redraw()
+  return jumped
+end
+
+---Next annex location in the current step (wraps to the main file).
+---@param count? number
+---@return boolean
+function M.also_next(count)
+  return cycle_also(1, count)
+end
+
+---Previous annex location in the current step (wraps to the last entry).
+---@param count? number
+---@return boolean
+function M.also_prev(count)
+  return cycle_also(-1, count)
+end
+
+---Re-land on the current location (step and annex subindex), as reopening
+---the HUD after hiding it on an annex entry must stay on that entry.
+---@return boolean moved
+function M.resume()
+  return M.goto_location(index, subindex)
 end
 
 ---Next step, wrapping from the last back to the first: `]t` held down walks
@@ -556,7 +685,7 @@ local function refresh_status_values(force)
   if not tour then
     return
   end
-  missing, missing_count = tour_mod.missing_steps(tour)
+  missing, missing_count, missing_also = tour_mod.missing_steps(tour)
   local key = tour.root .. "\31" .. (tour.branch or "") .. "\31" .. (tour.head or "")
   if force or key ~= stale_key then
     stale_key = key
@@ -585,26 +714,31 @@ end
 ---Recompute the loaded tour's stale/missing badges against the live repo
 ---and repaint when they changed. Called on BufEnter/FocusGained so a
 ---checkout elsewhere is picked up without reloading the tour file.
----@return { stale: string|nil, missing: table<number, boolean>, missing_count: integer }
+---@return { stale: string|nil, missing: table<number, boolean>, missing_count: integer, missing_also: table<number, table<number, boolean>> }
 function M.refresh_status()
   if not tour then
-    return { stale = nil, missing = {}, missing_count = 0 }
+    return { stale = nil, missing = {}, missing_count = 0, missing_also = {} }
   end
-  local prev_stale, prev_missing, prev_count = stale_reason, missing, missing_count
+  local prev_stale, prev_missing, prev_count, prev_missing_also = stale_reason, missing, missing_count, missing_also
   refresh_status_values(true)
-  if stale_reason ~= prev_stale or missing_count ~= prev_count or not same_missing(missing, prev_missing) then
+  if
+    stale_reason ~= prev_stale
+    or missing_count ~= prev_count
+    or not same_missing(missing, prev_missing)
+    or not annex.same_missing(missing_also, prev_missing_also)
+  then
     if debug_enabled() then
       debug_log(string.format("status changed: stale=%s missing=%d", tostring(stale_reason), missing_count))
     end
     redraw()
     apply_title(vim.api.nvim_get_current_win() == win)
   end
-  return { stale = stale_reason, missing = missing, missing_count = missing_count }
+  return { stale = stale_reason, missing = missing, missing_count = missing_count, missing_also = missing_also }
 end
 
 ---@param t DebriefTour
 ---@param opts? { keep_index?: boolean }
----@return { stale: string|nil, missing: table<number, boolean>, missing_count: integer }
+---@return { stale: string|nil, missing: table<number, boolean>, missing_count: integer, missing_also: table<number, table<number, boolean>> }
 function M.set_tour(t, opts)
   pending = false
   pending_label = nil
@@ -613,6 +747,8 @@ function M.set_tour(t, opts)
   refresh_status_values(false)
   if opts and opts.keep_index then
     index = math.floor(math.max(1, math.min(index, #t.steps)))
+    -- A rewrite may have shrunk the kept step's annex list.
+    subindex = annex.clamp(t.steps[index], subindex)
     for i in pairs(visited) do
       if i > #t.steps then
         visited[i] = nil
@@ -620,6 +756,7 @@ function M.set_tour(t, opts)
     end
   else
     index = 1
+    subindex = 0
     visited = {}
   end
   if debug_enabled() then
@@ -636,13 +773,14 @@ function M.set_tour(t, opts)
     )
   end
   redraw()
-  return { stale = stale_reason, missing = missing, missing_count = missing_count }
+  return { stale = stale_reason, missing = missing, missing_count = missing_count, missing_also = missing_also }
 end
 
 ---Buffer-local keys for the HUD. `]t`/`[t` walk from inside the HUD just as
 ---the global commands do from the code (a count walks that many steps);
+---`]f`/`[f` cycle annex (`also`) locations inside the current step.
 ---`<CR>` jumps into the code and hides the HUD. `y` yanks the current
----step's `file:line`; a click on a step jumps straight to it.
+---location's `file:line`; a click on a step (or an annex row) jumps to it.
 local function map_hud_keys()
   local map = vim.keymap.set
   local opts = { buffer = buf, silent = true }
@@ -660,22 +798,35 @@ local function map_hud_keys()
       M.focus()
     end
   end
+  -- Annex cycle: same shape, but stays inside the current step.
+  local walk_also = function(direction)
+    return function()
+      if direction > 0 then
+        M.also_next(vim.v.count1)
+      else
+        M.also_prev(vim.v.count1)
+      end
+      M.focus()
+    end
+  end
   map("n", "]t", walk(1), vim.tbl_extend("force", opts, { desc = "Next debrief step" }))
   map("n", "[t", walk(-1), vim.tbl_extend("force", opts, { desc = "Previous debrief step" }))
   map("n", "j", walk(1), vim.tbl_extend("force", opts, { desc = "Next debrief step" }))
   map("n", "k", walk(-1), vim.tbl_extend("force", opts, { desc = "Previous debrief step" }))
+  map("n", "]f", walk_also(1), vim.tbl_extend("force", opts, { desc = "Next also location in step" }))
+  map("n", "[f", walk_also(-1), vim.tbl_extend("force", opts, { desc = "Previous also location in step" }))
   map("n", "y", function()
     if not tour then
       return
     end
-    local step = tour.steps[index]
-    if not step then
+    local loc = current_location()
+    if not loc then
       return
     end
-    local ref = M._step_ref(step)
+    local ref = M._step_ref(loc)
     vim.fn.setreg("+", ref)
     notify("Copied " .. ref, vim.log.levels.INFO)
-  end, vim.tbl_extend("force", opts, { desc = "Yank current step file:line" }))
+  end, vim.tbl_extend("force", opts, { desc = "Yank current location file:line" }))
   map("n", "<LeftMouse>", function()
     if pending or not win or not vim.api.nvim_win_is_valid(win) then
       return
@@ -686,7 +837,14 @@ local function map_hud_keys()
     end
     local step = render.step_at_row(pos.line, last_ranges)
     if step then
-      M.goto_index(step)
+      -- An annex row click lands on that entry, not the step's main file.
+      local sub = 0
+      for _, entry in ipairs(last_also_rows) do
+        if entry.step == step and entry.row == pos.line then
+          sub = entry.sub
+        end
+      end
+      M.goto_location(step, sub)
       M.focus()
     end
   end, vim.tbl_extend("force", opts, { desc = "Jump to clicked debrief step" }))
@@ -736,7 +894,7 @@ function M.open(opts)
   end
   local lines
   if tour and not pending then
-    lines = render.lines(tour, hud_width(), missing)
+    lines = render.lines(tour, hud_width(), missing, missing_also)
   else
     lines = render.pending_lines(hud_width(), nil, pending_label)
   end
@@ -838,8 +996,10 @@ function M.close()
   M.hide()
   tour = nil
   index = 1
+  subindex = 0
   missing, missing_count, stale_reason, stale_key = {}, 0, nil, ""
-  visited, last_ranges = {}, {}
+  missing_also = {}
+  visited, last_ranges, last_also_rows = {}, {}, {}
 end
 
 return M

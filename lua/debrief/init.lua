@@ -83,10 +83,7 @@ function M.load(path)
     notify("Debrief may be stale: " .. status.stale .. " at " .. target, vim.log.levels.WARN)
   end
   if status.missing_count > 0 then
-    notify(
-      string.format("Debrief has %d missing step file(s) at %s", status.missing_count, target),
-      vim.log.levels.WARN
-    )
+    notify(string.format("Debrief has %d missing file(s) at %s", status.missing_count, target), vim.log.levels.WARN)
   end
   watch_mod.start(target, root)
   hud.goto_index(1)
@@ -107,7 +104,7 @@ function M.open()
   if debug_enabled() then
     debug_log(string.format("open: step %d/%d path=%s", hud.index(), #loaded.steps, loaded.path))
   end
-  hud.goto_index(hud.index())
+  hud.resume()
   return hud.open({ focus = true })
 end
 
@@ -144,7 +141,7 @@ local function settle_delivery(path, completed, baseline)
     debug_log("request completed: tour at " .. path .. " unchanged, already loaded")
     pending_prev_watch = nil
     hud.clear_pending()
-    hud.goto_index(hud.index())
+    hud.resume()
     hud.open({ focus = true })
     return
   end
@@ -153,7 +150,7 @@ local function settle_delivery(path, completed, baseline)
     debug_log("request completed: loaded tour at " .. path)
     pending_prev_watch = nil
     notify("Debrief updated", vim.log.levels.INFO)
-    hud.goto_index(hud.index())
+    hud.resume()
     hud.open({ focus = true })
   else
     debug_log("request completed: reload of " .. path .. " failed, restoring previous watch")
@@ -309,6 +306,12 @@ local subcommands = {
   prev = function(arg)
     hud.prev(step_count(arg))
   end,
+  ["also-next"] = function(arg)
+    hud.also_next(step_count(arg))
+  end,
+  ["also-prev"] = function(arg)
+    hud.also_prev(step_count(arg))
+  end,
   first = function()
     hud.goto_index(1)
   end,
@@ -374,6 +377,8 @@ end
 ---`DebriefVisited` and `DebriefWhy` also link to `Comment`.
 ---`DebriefFile` links to `Directory`, so step filenames read apart from the
 ---location line's number, suffix, and why text around them.
+---`DebriefAlsoFile` links to `Comment`, dimming annex (`also`) filenames
+---so they recede behind the step's main file.
 ---`DebriefLineRange` also links to `Comment`, dimming the `:line` suffix
 ---beside the filename. `DebriefStatus` also links to `Comment`, dimming
 ---the status icons beside the filename like the line ranges.
@@ -398,6 +403,7 @@ local function define_highlights()
   vim.api.nvim_set_hl(0, "DebriefVisited", { link = "Comment", default = true })
   vim.api.nvim_set_hl(0, "DebriefWhy", { link = "Comment", default = true })
   vim.api.nvim_set_hl(0, "DebriefFile", { link = "Directory", default = true })
+  vim.api.nvim_set_hl(0, "DebriefAlsoFile", { link = "Comment", default = true })
   vim.api.nvim_set_hl(0, "DebriefLineRange", { link = "Comment", default = true })
   vim.api.nvim_set_hl(0, "DebriefStatus", { link = "Comment", default = true })
 end
@@ -508,6 +514,20 @@ end
 ---@return boolean
 function M.prev(count)
   return hud.prev(count)
+end
+
+---Next annex (`also`) location within the current step (wraps to main).
+---@param count? number locations to cycle
+---@return boolean
+function M.also_next(count)
+  return hud.also_next(count)
+end
+
+---Previous annex (`also`) location within the current step (wraps to last).
+---@param count? number locations to cycle
+---@return boolean
+function M.also_prev(count)
+  return hud.also_prev(count)
 end
 
 return M

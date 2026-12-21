@@ -65,6 +65,61 @@ local function main()
   eq(bare_second.line, 9, "parse line kept")
   eq(bare_second.end_line, 9, "parse end_line clamped to line")
 
+  do
+    -- parse: also annex entries resolve like main locations (aliases,
+    -- numeric-string lines, defaults), without needing their own why.
+    local also_tour = assert(tour_mod.parse({
+      steps = {
+        {
+          file = "src/main.ts",
+          line = 1,
+          why = "Main change.",
+          also = {
+            { path = "test/main.test.ts", lnum = "2", end_line = 3 },
+            { file = "docs/main.md" },
+            { file = "gone.ts", line = 1, kind = "deleted" },
+          },
+        },
+      },
+    }, root, root .. "/.debrief.json"))
+    local also_entries = assert(also_tour.steps[1]).also
+    eq(#also_entries, 3, "parse also keeps every annex entry")
+    eq(assert(also_entries[1]).abs_path, "/repo/test/main.test.ts", "parse also resolves against the root")
+    eq(assert(also_entries[1]).line, 2, "parse also numeric string line")
+    eq(assert(also_entries[1]).end_line, 3, "parse also end_line")
+    eq(assert(also_entries[2]).line, 1, "parse also line defaults to 1")
+    eq(assert(also_entries[2]).end_line, nil, "parse also end_line optional")
+    eq(assert(also_entries[3]).kind, "deleted", "parse also keeps deleted kind")
+    local single_also = assert(tour_mod.parse({
+      steps = { { file = "a.lua", line = 1, why = "x", also = { file = "b.lua", line = 4 } } },
+    }, root, "/t.json"))
+    eq(#assert(single_also.steps[1]).also, 1, "parse also accepts a lone object")
+    local also_missing, also_missing_count, also_missing_set = tour_mod.missing_steps(also_tour)
+    eq(also_missing_count, 3, "missing check counts main plus live also entries, never deleted")
+    eq(also_missing[1], true, "missing check names the missing main step")
+    eq(also_missing_set[1][1], true, "missing check names the missing also entry")
+    eq(also_missing_set[1][2], true, "missing check names the second also entry")
+    eq(also_missing_set[1][3], nil, "missing check never names a deleted also entry")
+
+    local bad_also, bad_also_err = tour_mod.parse({
+      steps = { { file = "a.lua", line = 1, why = "x", also = "b.lua" } },
+    }, root, "/t.json")
+    eq(bad_also, nil, "parse non-list also rejected")
+    contains(bad_also_err, "step 1", "parse also error names the step")
+    contains(bad_also_err, "also is not a list", "parse also error says why")
+    local bad_also2, bad_also_err2 = tour_mod.parse({
+      steps = { { file = "a.lua", line = 1, why = "x", also = { { line = 1 } } } },
+    }, root, "/t.json")
+    eq(bad_also2, nil, "parse also entry without file rejected")
+    contains(bad_also_err2, "step 1 also 1", "parse also error names the entry")
+    contains(bad_also_err2, "missing file", "parse also entry error says why")
+    local bad_also3, bad_also_err3 = tour_mod.parse({
+      steps = { { file = "a.lua", line = 1, why = "x", also = { { file = "b.lua", line = "soon" } } } },
+    }, root, "/t.json")
+    eq(bad_also3, nil, "parse also entry with non-number line rejected")
+    contains(bad_also_err3, "not a number", "parse also line error says why")
+  end
+
   -- parse: stored meta (timestamp/repo/branch/head, HEAD alias) is kept;
   -- junk meta drops to nil instead of failing a load whose steps are fine.
   local meta_tour = assert(tour_mod.parse({
@@ -397,6 +452,70 @@ local function main()
   eq(hud._step_at_row(1, bare_ranges), nil, "step lookup misses padding rows")
   eq(hud._step_ref(assert(parsed.steps[1])), "src/api.ts:10", "step ref is file:line")
 
+  do
+    -- hud lines: also entries render as indented annex rows inside the
+    -- step range, with their own spans and missing status.
+    local annex_tour = assert(tour_mod.parse({
+      steps = {
+        {
+          file = "src/main.ts",
+          line = 10,
+          end_line = 12,
+          why = "Main why.",
+          also = {
+            { file = "test/main.test.ts", line = 2, end_line = 3 },
+            { file = "docs/main.md", line = 1 },
+          },
+        },
+      },
+    }, root, "/t.json"))
+    local annex_lines, annex_ranges, _, _, _, annex_rows = hud._lines(annex_tour, 60, nil, { [1] = { [2] = true } })
+    eq(annex_lines[2], " 1. src/main.ts:10-12", "hud annex main location line")
+    eq(annex_lines[4], "    test/main.test.ts:2-3", "hud annex first row indented under the why")
+    eq(annex_lines[5], "    ! docs/main.md:1", "hud annex missing row carries the ! status")
+    eq(assert(annex_ranges[1]).first, 2, "hud annex step range starts at the main line")
+    eq(assert(annex_ranges[1]).last, 5, "hud annex step range covers the annex rows")
+    eq(hud._step_at_row(4, annex_ranges), 1, "step lookup hits an annex row")
+    local annex_row1 = assert(annex_rows[1])
+    eq(annex_row1.step, 1, "hud annex row names its step")
+    eq(annex_row1.sub, 1, "hud annex row names its subindex")
+    eq(annex_row1.row, 4, "hud annex row names its display row")
+    eq(annex_row1.file_col_start, 4, "hud annex file span starts after the indent")
+    local annex_row2 = assert(annex_rows[2])
+    eq(annex_row2.status_group, "DebriefStatus", "hud annex missing row paints its status")
+    eq(annex_row2.file_col_start, 6, "hud annex file span starts after indent and status")
+  end
+
+  do
+    local annex_mod = require("debrief.annex")
+    local fake_step = assert(assert(tour_mod.parse({
+      steps = {
+        {
+          file = "a.ts",
+          line = 1,
+          why = "x",
+          also = { { file = "b.ts" }, { file = "c.ts", kind = "deleted" }, { file = "d.ts" } },
+        },
+      },
+    }, root, "/t.json")).steps[1])
+    eq(annex_mod.count(fake_step), 4, "annex count includes the main file")
+    eq(annex_mod.clamp(fake_step, 99), 3, "annex clamp caps at the last entry")
+    eq(annex_mod.clamp(fake_step, -2), 0, "annex clamp floors at the main file")
+    eq(annex_mod.at(fake_step, 0), fake_step, "annex at 0 is the main step")
+    eq(assert(annex_mod.at(fake_step, 2)).file, "c.ts", "annex at subindex is the entry")
+    eq(#annex_mod.live(fake_step, false, nil), 3, "annex live skips the deleted entry")
+    eq(annex_mod.cycle(fake_step, 0, 1, 1, false, { [3] = true }), 1, "annex cycle next live entry")
+    eq(annex_mod.cycle(fake_step, 0, 1, 1000001, false, { [3] = true }), 1, "annex cycle huge count by modulo")
+    eq(annex_mod.cycle(fake_step, 1, -1, 1, false, nil), 0, "annex cycle prev to the main file")
+    eq(annex_mod.cycle(fake_step, 2, 1, 1, false, nil), 3, "annex cycle from a deleted origin goes next live")
+    eq(annex_mod.cycle(fake_step, 2, -1, 1, false, nil), 1, "annex cycle from a deleted origin goes prev live")
+    eq(
+      annex_mod.cycle(fake_step, 0, 1, 1, true, { [1] = true, [3] = true }),
+      nil,
+      "annex cycle with nothing live is nil"
+    )
+  end
+
   -- pending lines: the spinner glyph advances with the frame.
   local pending_first = table.concat(hud._pending_lines(60, 1), "\n")
   local pending_second = table.concat(hud._pending_lines(60, 2), "\n")
@@ -495,6 +614,14 @@ local function main()
   contains(text, "/repo/.debrief.json", "prompt names the tour path")
   contains(text, '"steps"', "prompt shows the schema")
   contains(text, "entry point first", "prompt demands logical order")
+  contains(text, "One waypoint per logical change", "prompt asks for logical-change steps, not per-file steps")
+  contains(text, "15 steps or fewer", "prompt gives a soft step target")
+  contains(text, "Fold mechanical companions", "prompt folds tests/docs/config into supporting steps")
+  contains(text, '"also"', "prompt schema carries also annex entries")
+  contains(text, "annex stops", "prompt names also as opt-in annex stops")
+  contains(text, "as also entries", "prompt folds companions into also entries")
+  eq(text:find("One waypoint per changed file", 1, true), nil, "prompt no longer mandates a step per file")
+  eq(text:find("Cover every file you changed", 1, true), nil, "prompt no longer mandates covering every file")
   contains(text, "relative to the repository root (/repo)", "prompt states step paths resolve against the repo root")
   contains(text, '"timestamp":', "prompt schema carries timestamp")
   contains(text, '"repo": "/repo"', "prompt stamps the repo")
@@ -1019,6 +1146,11 @@ local function main()
     local line_range_hl = vim.api.nvim_get_hl(0, { name = "DebriefLineRange", link = false })
     local comment_hl = vim.api.nvim_get_hl(0, { name = "Comment", link = false })
     eq(line_range_hl.fg, comment_hl.fg, "DebriefLineRange takes the Comment foreground")
+    eq(
+      vim.api.nvim_get_hl(0, { name = "DebriefAlsoFile", link = true }).link,
+      "Comment",
+      "DebriefAlsoFile links to Comment by default"
+    )
     eq(
       vim.api.nvim_get_hl(0, { name = "DebriefStatus", link = true }).link,
       "Comment",
@@ -1852,6 +1984,97 @@ local function main()
     end
     eq(painted_icons.D, "DebriefStatus", "HUD paints the D status with DebriefStatus")
     eq(painted_icons["!"], "DebriefStatus", "HUD paints the ! status with DebriefStatus")
+  end
+
+  -- also annex: step walks stay on main files; the also cycle wraps
+  -- inside the step, skipping missing entries, and never advances it.
+  do
+    vim.fn.writefile({ "x", "y" }, stale_dir .. "/b.ts")
+    vim.fn.writefile({ "x", "y", "z" }, stale_dir .. "/c.ts")
+    local annex = assert(tour_mod.parse({
+      title = "Annex",
+      steps = {
+        {
+          file = "a.ts",
+          line = 1,
+          why = "Main step.",
+          also = {
+            { file = "b.ts", line = 2 },
+            { file = "gone.ts", line = 1 },
+            { file = "c.ts", line = 3 },
+          },
+        },
+        { file = "a.ts", line = 2, why = "Second step." },
+      },
+    }, stale_dir, stale_dir .. "/annex.json"))
+    hud.set_tour(annex)
+    hud.open({ focus = false })
+    eq(hud.goto_index(1), true, "goto an annex step lands on its main file")
+    eq(vim.fn.expand("%:t"), "a.ts", "annex step main file")
+    local annex_title = ""
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local title = vim.api.nvim_win_get_config(win).title
+        if title and title[1] then
+          annex_title = assert(title[1])[1]
+        end
+      end
+    end
+    contains(annex_title, "(1/2 · 1/4)", "hud title shows step and location counts")
+    local annex_dimmed = false
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local annex_hud_buf = vim.api.nvim_win_get_buf(win)
+        for _, mark in
+          ipairs(
+            vim.api.nvim_buf_get_extmarks(
+              annex_hud_buf,
+              vim.api.nvim_get_namespaces()["debrief.hud"],
+              0,
+              -1,
+              { details = true }
+            )
+          )
+        do
+          if mark[4].hl_group == "DebriefAlsoFile" then
+            local marked_line = assert(vim.api.nvim_buf_get_lines(annex_hud_buf, mark[2], mark[2] + 1, false)[1])
+            local span = marked_line:sub(mark[3] + 1, mark[4].end_col)
+            if span == "b.ts" or span == "c.ts" then
+              annex_dimmed = true
+            end
+          end
+        end
+      end
+    end
+    eq(annex_dimmed, true, "HUD paints annex filenames with DebriefAlsoFile")
+    eq(hud.also_next(), true, "also-next leaves the main file")
+    eq(vim.fn.expand("%:t"), "b.ts", "also-next lands on the first annex file")
+    eq(vim.api.nvim_win_get_cursor(0)[1], 2, "also-next lands on the annex line")
+    eq(hud.also_next(), true, "also-next skips the missing annex entry")
+    eq(vim.fn.expand("%:t"), "c.ts", "also-next lands past the missing entry")
+    eq(vim.api.nvim_win_get_cursor(0)[1], 3, "also-next lands on the last annex line")
+    eq(hud.also_next(), true, "also-next wraps inside the step")
+    eq(vim.fn.expand("%:t"), "a.ts", "also-next wraps back to the main file")
+    eq(hud.also_prev(), true, "also-prev wraps inside the step")
+    eq(vim.fn.expand("%:t"), "c.ts", "also-prev wraps to the last live annex entry")
+    eq(hud.also_next(2), true, "also-next count cycles locations")
+    eq(vim.fn.expand("%:t"), "b.ts", "also-next 2 from the last entry lands on the first annex")
+    eq(ar.current(), 1, "also cycle never advances the step")
+    ar._command({ "also-next" })
+    eq(vim.fn.expand("%:t"), "c.ts", ":Debrief also-next cycles the annex")
+    ar._command({ "also-prev" })
+    eq(vim.fn.expand("%:t"), "b.ts", ":Debrief also-prev cycles back")
+    hud.hide()
+    eq(ar.toggle(), true, "toggle reopens the hidden HUD")
+    vim.cmd("wincmd p")
+    eq(vim.fn.expand("%:t"), "b.ts", "reopen resumes the annex location, not the main file")
+    eq(vim.api.nvim_win_get_cursor(0)[1], 2, "reopen resumes the annex line")
+    eq(hud.also_next(1000000), true, "also-next huge count jumps directly")
+    eq(vim.fn.expand("%:t"), "c.ts", "also-next huge count lands by modulo")
+    eq(hud.next(), true, "next leaves the annex step")
+    eq(vim.api.nvim_win_get_cursor(0)[1], 2, "next lands on the second step main line")
+    eq(hud.also_next(), false, "also-next on a step without also is a no-op")
+    eq(vim.api.nvim_win_get_cursor(0)[1], 2, "no-op also-next stays on the step")
   end
   ar._command({ "close" })
   vim.fn.delete(stale_dir, "rf")

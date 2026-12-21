@@ -116,10 +116,54 @@ function M.spinner_glyph(frame)
   return assert(spinner_frames[n % #spinner_frames + 1])
 end
 
+---Status icon for one location (main step or also entry): D deleted,
+---! missing (wins over M: a broken location outranks its provenance),
+---M moved/renamed; "" otherwise.
+---@param loc table location with kind/old_file
+---@param is_missing boolean
+---@return string status
+local function status_of(loc, is_missing)
+  if loc.kind == "deleted" then
+    return "D"
+  end
+  if is_missing then
+    return "!"
+  end
+  if loc.kind == "renamed" or loc.old_file ~= nil then
+    return "M"
+  end
+  return ""
+end
+
+---One location line `prefix + shown_file + suffix`, ellipsized to `width`
+---(middle cut so the basename survives, tail cut as final bound).
+---@param prefix string
+---@param shown_file string
+---@param suffix string `:line-end` tail
+---@param width number
+---@return string loc
+---@return string shown_file
+local function location_line(prefix, shown_file, suffix, width)
+  local loc = prefix .. shown_file .. suffix
+  if vim.fn.strdisplaywidth(loc) > width then
+    local budget = math.floor(width) - vim.fn.strdisplaywidth(prefix) - vim.fn.strdisplaywidth(suffix)
+    shown_file = middle_truncate(shown_file, budget)
+    loc = prefix .. shown_file .. suffix
+    -- A tiny budget makes middle_truncate emit at least "x...", which
+    -- can still overflow; the tail clamp is the final bound.
+    if vim.fn.strdisplaywidth(loc) > width then
+      loc = truncate(loc, math.floor(width))
+    end
+  end
+  return loc, shown_file
+end
+
 ---Display lines for `t` at `width` columns, plus the 1-based row range each
 ---step occupies and the byte spans of the filename, the line range, and
 ---the status icon on each step's location line (0-based starts,
----exclusive ends, for extmarks).
+---exclusive ends, for extmarks). Each step's `also` annex entries render
+---as indented location rows under its why, inside the step's range; their
+---rows and spans come back as the sixth return.
 ---Padded by one blank row top and bottom and one column left and right
 ---inside the border (the right column is left blank by wrapping `why`
 ---narrower, not by trailing spaces). Pure, so tests assert the layout
@@ -127,13 +171,15 @@ end
 ---@param t DebriefTour
 ---@param width number
 ---@param missing_steps? table<number, boolean> step indices whose files are gone
+---@param missing_also? table<number, table<number, boolean>> step index -> also index -> gone
 ---@return string[] lines
 ---@return { first: number, last: number }[] ranges
 ---@return { row: integer, col_start: integer, col_end: integer }[] files
 ---@return { row: integer, col_start: integer, col_end: integer }[] line_ranges
 ---@return { row: integer, col_start: integer, col_end: integer, group: string|nil }[] statuses
-function M.lines(t, width, missing_steps)
-  local lines, ranges, files, line_ranges, statuses = { "" }, {}, {}, {}, {}
+---@return table[] also_rows annex rows: step, sub, row, file/range/status byte spans
+function M.lines(t, width, missing_steps, missing_also)
+  local lines, ranges, files, line_ranges, statuses, also_rows = { "" }, {}, {}, {}, {}, {}
   -- The summary heads the tour, capped at three lines so a verbose agent
   -- cannot push the steps below the HUD's height cap.
   if t.summary and t.summary:match("%S") then
@@ -162,18 +208,8 @@ function M.lines(t, width, missing_steps)
   for i, step in ipairs(t.steps) do
     local range = step.end_line and step.end_line ~= step.line and ("-" .. step.end_line) or ""
     local deleted = step.kind == "deleted"
-    local moved = not deleted and (step.kind == "renamed" or step.old_file ~= nil)
-    -- Status icon just before the filename: D deleted, ! missing (wins
-    -- over M: a broken step outranks its provenance), M moved/renamed;
-    -- no icon otherwise.
-    local status = ""
-    if deleted then
-      status = "D"
-    elseif missing_steps and missing_steps[i] then
-      status = "!"
-    elseif moved then
-      status = "M"
-    end
+    -- Status icon just before the filename, per `status_of`.
+    local status = status_of(step, missing_steps ~= nil and missing_steps[i] == true)
     local status_group = status ~= "" and "DebriefStatus" or nil
     local icon = status == "" and "" or status .. " "
     local number = string.format(" %d. ", i)
@@ -183,17 +219,8 @@ function M.lines(t, width, missing_steps)
     if step.old_file and not deleted then
       shown_file = step.old_file .. " -> " .. step.file
     end
-    local loc = prefix .. shown_file .. suffix
-    if vim.fn.strdisplaywidth(loc) > width then
-      local budget = math.floor(width) - vim.fn.strdisplaywidth(prefix) - vim.fn.strdisplaywidth(suffix)
-      shown_file = middle_truncate(shown_file, budget)
-      loc = prefix .. shown_file .. suffix
-      -- A tiny budget makes middle_truncate emit at least "x...", which
-      -- can still overflow; the tail clamp is the final bound.
-      if vim.fn.strdisplaywidth(loc) > width then
-        loc = truncate(loc, math.floor(width))
-      end
-    end
+    local loc
+    loc, shown_file = location_line(prefix, shown_file, suffix, width)
     -- Byte spans of the shown filename and its line range: `#prefix` and
     -- `#prefix + #shown_file` into the line, clamped to the line when the
     -- tail truncation above cut into the suffix.
@@ -215,10 +242,41 @@ function M.lines(t, width, missing_steps)
     for _, text in ipairs(wrap(step.why, why_width)) do
       table.insert(lines, "    " .. text)
     end
+    -- Annex rows under the why, indented to match it; each is a full
+    -- location line with its own spans and status, inside this step's
+    -- range so clicks and the current block cover the group.
+    for sub, entry in ipairs(step.also or {}) do
+      local entry_range = entry.end_line and entry.end_line ~= entry.line and ("-" .. entry.end_line) or ""
+      local entry_missing = missing_also ~= nil and missing_also[i] ~= nil and missing_also[i][sub] == true
+      local entry_status = status_of(entry, entry_missing)
+      local entry_icon = entry_status == "" and "" or entry_status .. " "
+      local entry_prefix = "    " .. entry_icon
+      local entry_suffix = string.format(":%d%s", entry.line, entry_range)
+      local entry_shown = entry.file
+      if entry.old_file and entry.kind ~= "deleted" then
+        entry_shown = entry.old_file .. " -> " .. entry.file
+      end
+      local entry_loc
+      entry_loc, entry_shown = location_line(entry_prefix, entry_shown, entry_suffix, width)
+      local entry_file_end = #entry_prefix + #entry_shown
+      table.insert(lines, entry_loc)
+      table.insert(also_rows, {
+        step = i,
+        sub = sub,
+        row = #lines,
+        file_col_start = #entry_prefix,
+        file_col_end = math.min(#entry_loc, entry_file_end),
+        range_col_start = math.min(#entry_loc, entry_file_end),
+        range_col_end = math.min(#entry_loc, entry_file_end + #entry_suffix),
+        status_col_start = math.min(#entry_loc, 4),
+        status_col_end = math.min(#entry_loc, 4 + #entry_status),
+        status_group = entry_status ~= "" and "DebriefStatus" or nil,
+      })
+    end
     ranges[i] = { first = first, last = #lines }
   end
   table.insert(lines, "")
-  return lines, ranges, files, line_ranges, statuses
+  return lines, ranges, files, line_ranges, statuses, also_rows
 end
 
 ---Display lines for the pending (waiting-for-the-agent) state at `width`
@@ -260,8 +318,8 @@ function M.step_at_row(row, ranges)
   return nil
 end
 
----Clipboard text for a step: its repo-relative `file:line`.
----@param step DebriefStep
+---Clipboard text for a location (step or annex entry): repo-relative `file:line`.
+---@param step DebriefStep|DebriefAlso
 ---@return string
 function M.step_ref(step)
   return string.format("%s:%d", step.file, step.line)

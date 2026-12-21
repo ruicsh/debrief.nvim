@@ -2,7 +2,7 @@
 
 An agent-written debrief of a coding round, shown in a floating HUD: ordered `file:line` waypoints (entry point → core logic → supporting → tests), each with a one-sentence `why`. Walk them with `]t` / `[t`; each step's lines stay highlighted in the code.
 
-![Requesting and walking a debrief of the retries round (keys shown on screen): the HUD waits for the agent, then opens on the entry point, steps through the endpoints and the retry loop, drops into the highlighted code, and wraps from the last step back to the first](assets/demo.gif)
+![Requesting and walking a debrief of the retries round (keys shown on screen): the HUD waits for the agent, then opens on the entry point, steps through the endpoints and the retry loop, cycles the annexed retry tests with `]f`, drops into the highlighted code, and wraps from the last step back to the first](assets/demo.gif)
 
 ## Install
 
@@ -14,6 +14,8 @@ An agent-written debrief of a coding round, shown in a floating HUD: ordered `fi
     { "<localleader>T", "<cmd>Debrief request<cr>", desc = "Request" },
     { "]t", "<cmd>Debrief next<cr>", desc = "Next step" },
     { "[t", "<cmd>Debrief prev<cr>", desc = "Previous step" },
+    { "]f", "<cmd>Debrief also-next<cr>", desc = "Next also location" },
+    { "[f", "<cmd>Debrief also-prev<cr>", desc = "Previous also location" },
   },
   opts = {},
 }
@@ -23,7 +25,7 @@ No global keymaps are installed; add your own via `keys` as above. The HUD gets 
 
 ## Usage
 
-1. **Ask.** `:Debrief request` prompts the agent to inspect the diff and write the debrief to this repository-and-branch's store file under `stdpath("data")/debrief/` (one waypoint per changed file at minimum, verified line numbers). Debriefs are stored per branch, so switching branches never overwrites or squashes another branch's debrief. Delivery: `request.sink` if set, else the first installed agent CLI (headless, in the background), else the clipboard. The HUD shows a waiting spinner until the debrief arrives, then loads it.
+1. **Ask.** `:Debrief request` prompts the agent to inspect the diff and write the debrief to this repository-and-branch's store file under `stdpath("data")/debrief/` (one waypoint per logical change — aim 15 steps or fewer, folding mechanical companions into the steps they support as `also` annex entries — with verified line numbers). Debriefs are stored per branch, so switching branches never overwrites or squashes another branch's debrief. Delivery: `request.sink` if set, else the first installed agent CLI (headless, in the background), else the clipboard. The HUD shows a waiting spinner until the debrief arrives, then loads it.
 2. **Walk.** `:Debrief load` (or just `:Debrief`) loads the debrief, jumps to step 1, and watches the file for rewrites. `]t` / `[t` step through it (wrapping); closing the HUD keeps the debrief and step.
 
 If your agent runs outside Neovim, put this in `AGENTS.md` / `CLAUDE.md` instead of step 1:
@@ -31,7 +33,7 @@ If your agent runs outside Neovim, put this in `AGENTS.md` / `CLAUDE.md` instead
 ```markdown
 After finishing a multi-file change, write the debrief to the store path shown by `:Debrief path` in Neovim (per repo+branch, under `stdpath("data")/debrief/`), copying `timestamp`/`repo`/`branch`/`head`/`base` from the `:Debrief prompt` output:
 {"timestamp": 0, "repo": "abs/repo", "branch": "main", "head": "abc1234", "base": "main", "title": "...", "summary": "...", "steps": [{"file": "repo/relative/path", "kind": "core", "line": 1, "end_line": 2, "why": "one sentence"}]}
-Order steps logically, verify every line number, and cover every file you changed. For a file you deleted, use `"kind": "deleted"` with its old path; for a renamed file, use one `"kind": "renamed"` step with the new path in `file` and the old path in `old_file` instead of skipping it.
+Order steps logically, verify every line number, keep it short (one step per logical change, aim 15 or fewer; fold tests/docs/config into the step they support as `also` entries, each with verified lines, and name them in `why`), and cover every behavior-meaningful change. For a file you deleted, use `"kind": "deleted"` with its old path; for a renamed file, use one `"kind": "renamed"` step with the new path in `file` and the old path in `old_file` instead of skipping it.
 ```
 
 ## Options
@@ -79,6 +81,7 @@ opts = {
 | `:Debrief toggle`         | Toggle HUD (keeps debrief/step/watch); loads if none in hand; cancels a pending request                                                                                                                                                                                                      |
 | `:Debrief load [path]`    | Load a debrief, jump to step 1, start watching (explicit path resolves from the current directory, `~` expanded; the default is the configured path, else this branch's store file, falling back to a legacy `.debrief.json` at the git root)                                                |
 | `:Debrief next` / `prev`  | Next / previous step (wraps); a count prefix or `:Debrief next 3` walks that many steps; with no debrief loaded, warns and does nothing                                                                                                                                                      |
+| `:Debrief also-next` / `also-prev` | Next / previous `also` annex location within the current step (wraps inside the step, skipping missing/deleted; a count cycles that many); step walks never enter the annex |
 | `:Debrief first` / `last` | First / last step; with no debrief loaded, warns and does nothing                                                                                                                                                                                                                            |
 | `:Debrief request [base]` | Ask the agent for a debrief diffed against `base` (default: configured `request.base`, else upstream); watch once delivered (HUD spinner names agent + scope, then opens on arrival). Toggle/close while in flight cancels it — killing a direct agent CLI outright; a late reply is ignored |
 | `:Debrief prompt [base]`  | Copy the debrief prompt to the clipboard (in a git repo, includes capped changed-file lists with renames paired: worktree status, plus the `--name-status` diff vs `base` when one resolves)                                                                                                  |
@@ -93,12 +96,13 @@ Unknown subcommands warn and list the valid ones. Subcommand names complete; aft
 | ------------- | ------------------------------------------------------------- |
 | `]t` / `j`    | Next step (a count, e.g. `3]t`, walks that many steps)        |
 | `[t` / `k`    | Previous step (a count walks that many steps)                 |
+| `]f` / `[f`   | Next / previous `also` annex location in current step (a count cycles that many) |
 | `gg`          | First step                                                    |
 | `G`           | Last step                                                     |
 | `<CR>`        | Jump into the code and hide the HUD (block stays highlighted) |
 | `q` / `<Esc>` | Hide the HUD (debrief and step stay loaded, highlight clears) |
-| Click a step  | Jump to it                                                    |
-| `y`           | Yank its `file:line` to the clipboard                         |
+| Click a step or annex row | Jump to it (annex row lands on that entry)              |
+| `y`           | Yank current location's `file:line` to the clipboard          |
 
 ## Debrief format
 
@@ -121,15 +125,16 @@ Unknown subcommands warn and list the valid ones. Subcommand names complete; aft
       "file": "src/auth/session.ts",
       "line": 10,
       "end_line": 34,
-      "why": "Core logic: token check and refresh in one place."
+      "why": "Core logic: token check and refresh in one place.",
+      "also": [{ "file": "test/auth.test.ts", "line": 1, "end_line": 20 }]
     }
   ]
 }
 ```
 
-- `steps` (non-empty) is the contract; each step needs `file` and non-blank `why`. `line` defaults to 1, `end_line` is optional, `title` defaults to `Debrief`; `summary` renders at the top of the HUD (capped at three lines). `timestamp` (epoch seconds), `repo`, `branch`, `head` (short HEAD; `HEAD` alias accepted), and `base` (the ref the round was diffed against) name the state the lines refer to and are kept on the debrief object. A step `kind` of `"deleted"` (aliases: `type`/`status`/`action`, other removal spellings, or `"deleted": true`) marks a removed file: never reported missing, walking to it lands nowhere but counts visited, and the HUD flags it with `D` just before the filename on its location line (where `!` marks a missing file). A step `kind` of `"renamed"` (aliases: `rename`/`move`/`moved`, or `"renamed": true`) marks a moved file: `file` is the new path — lines point there, walking lands there, and it is reported missing when the new path is gone — and `old_file` (aliases: `renamed_from`/`from`/`old_path`/`previous_file`) is where it moved from; the HUD puts `M` just before the filename and shows `old -> new` on its location line when the old path is known. A renamed `file` written as `"old -> new"` splits into the pair, and an `old_file` alone (with any other `kind`, or none) marks the step moved in the HUD too. Step paths resolve against the debrief's stored `repo` when present (when a stored debrief is loaded from its own repository, the current repo root wins instead), else the debrief file's directory; absolute paths are used as written. Pair debrief with your own git-diff plugin for in-buffer before/after if you want it.
+- `steps` (non-empty) is the contract; each step needs `file` and non-blank `why`. `line` defaults to 1, `end_line` is optional, `title` defaults to `Debrief`; `summary` renders at the top of the HUD (capped at three lines). `timestamp` (epoch seconds), `repo`, `branch`, `head` (short HEAD; `HEAD` alias accepted), and `base` (the ref the round was diffed against) name the state the lines refer to and are kept on the debrief object. A step `kind` of `"deleted"` (aliases: `type`/`status`/`action`, other removal spellings, or `"deleted": true`) marks a removed file: never reported missing, walking to it lands nowhere but counts visited, and the HUD flags it with `D` just before the filename on its location line (where `!` marks a missing file). A step `kind` of `"renamed"` (aliases: `rename`/`move`/`moved`, or `"renamed": true`) marks a moved file: `file` is the new path — lines point there, walking lands there, and it is reported missing when the new path is gone — and `old_file` (aliases: `renamed_from`/`from`/`old_path`/`previous_file`) is where it moved from; the HUD puts `M` just before the filename and shows `old -> new` on its location line when the old path is known. A renamed `file` written as `"old -> new"` splits into the pair, and an `old_file` alone (with any other `kind`, or none) marks the step moved in the HUD too. A step may carry `also`: annex locations (`{file, line, end_line?, kind?, old_file?}`, like a step without its own `why`) folded into it for companions such as its tests or docs; they render as indented rows under the `why` inside the step's block, step walks (`]t`/`[t`) still land on the main `file`, and `]f`/`[f` in the HUD (or `:Debrief also-next`/`also-prev` from the code) cycles them opt-in, skipping missing/deleted entries — clicking an annex row lands on that entry, `<CR>` enters it, and `y` yanks it. Missing annex files badge `!` on their own row and count toward the title's missing total. Step paths resolve against the debrief's stored `repo` when present (when a stored debrief is loaded from its own repository, the current repo root wins instead), else the debrief file's directory; absolute paths are used as written. Pair debrief with your own git-diff plugin for in-buffer before/after if you want it.
 - Lenient parsing: bare step arrays, aliases (`path`, `lnum`/`start_line`, `endLine`/`last_line`, `text`/`explanation`/`description`/`summary`/`title` — first present wins), and numeric-string lines are accepted; values below 1 clamp to 1, and an `end_line` before `line` clamps to `line`. A jump clamps lines past the file end to the last line.
-- A malformed debrief fails the whole load, naming the offending step or path. Loading also warns by name when the tour is stale (its stored branch/head differ from the repo's current branch/head) or step files are missing; the HUD badges both and re-derives the badges on `BufEnter`/`FocusGained`, so a checkout in another terminal is picked up without reloading. While watching, an invalid rewrite warns and keeps the old debrief; a valid rewrite reloads in place, clamped, keeping the current step.
+- A malformed debrief fails the whole load, naming the offending step or path. Loading also warns by name when the tour is stale (its stored branch/head differ from the repo's current branch/head) or step/annex files are missing; the HUD badges both and re-derives the badges on `BufEnter`/`FocusGained`, so a checkout in another terminal is picked up without reloading. While watching, an invalid rewrite warns and keeps the old debrief; a valid rewrite reloads in place, clamped, keeping the current step.
 
 ## Highlight groups
 
@@ -142,6 +147,7 @@ Unknown subcommands warn and list the valid ones. Subcommand names complete; aft
 | `DebriefTitleDim`  | HUD window title while unfocused               | Links to `Comment`                                                                                  |
 | `DebriefVisited`   | Visited steps in the HUD                       | Links to `Comment`                                                                                  |
 | `DebriefFile`      | Step filenames in the HUD                      | Links to `Directory`                                                                                |
+| `DebriefAlsoFile`  | Annex (`also`) filenames in the HUD            | Links to `Comment` (dimmed behind the main file)                                                    |
 | `DebriefLineRange` | Step line ranges in the HUD (`:10-20`)         | Links to `Comment`                                                                                  |
 | `DebriefStatus`    | Status icons in HUD (`D`/`M`/`!`)              | Links to `Comment` (dim, like `DebriefLineRange`)                                                    |
 | `DebriefWhy`       | Current step's `why`, shown inline in the code | Links to `Comment`                                                                                  |
@@ -168,12 +174,13 @@ d.open()        -- load if none in hand, else jump to current step and focus HUD
 d.request(base?) -- ask agent (diffed against base); watch on delivery
 d.toggle()      -- boolean (visible after); cancels a pending request
 d.next(count?) / d.prev(count?) -- boolean; wrapped walk, count steps
+d.also_next(count?) / d.also_prev(count?) -- boolean; cycle annex locations in current step
 d.close()
 d.tour()        -- loaded debrief ({ title, summary?, steps, path, root, timestamp?, repo, branch?, head?, base? }) or nil
 d.current()     -- 1-based current step (1 when no debrief loaded)
 ```
 
-A debrief is `{ title, summary?, steps, path, root, timestamp?, repo, branch?, head?, base? }`; a step is `{ file, abs_path, line, end_line?, kind?, old_file?, why }`. `first`/`last` are `:Debrief` subcommands only.
+A debrief is `{ title, summary?, steps, path, root, timestamp?, repo, branch?, head?, base? }`; a step is `{ file, abs_path, line, end_line?, kind?, old_file?, why, also }`, where `also` entries are `{ file, abs_path, line, end_line?, kind?, old_file? }`. `first`/`last` are `:Debrief` subcommands only.
 
 ## Health, tests, license
 

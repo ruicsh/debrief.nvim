@@ -1,5 +1,13 @@
 local M = {}
 
+---@class DebriefAlso
+---@field file string annex path as written in the tour (relative to the tour root unless absolute)
+---@field abs_path string absolute path the HUD jumps to
+---@field line number first line to visit, >= 1
+---@field end_line? number last line of the changed block; nil for a single line
+---@field kind? string annex role as written ("deleted" for a removed file, "renamed" for a moved one), nil when absent
+---@field old_file? string for a moved annex entry, the path the file moved from; nil otherwise
+
 ---@class DebriefStep
 ---@field file string path as written in the tour (relative to the tour root unless absolute)
 ---@field abs_path string absolute path the HUD jumps to
@@ -8,6 +16,7 @@ local M = {}
 ---@field kind? string step role as written ("deleted" for a removed file, "renamed" for a moved one), nil when absent
 ---@field old_file? string for a moved step, the path the file moved from (drives the HUD M/arrow even when `kind` names another role); nil otherwise
 ---@field why string one sentence on what changed here and why it exists
+---@field also DebriefAlso[] annex locations folded into this step (empty when absent); visited on request, never by step walks
 
 ---A tour: steps in the order the agent wants them read.
 ---@class DebriefTour
@@ -290,23 +299,34 @@ function M.stale_reason(t)
   return nil
 end
 
----Step indices whose files no longer exist, so a load can say so up front
----instead of warning one jump at a time. A `deleted` step names a file the
----round removed on purpose: absent is its expected state, never missing. A
----`renamed` step names the new path in `file`, so it checks like any live
----step (missing when the new path is gone, never for the old one).
+---Missing locations in `t`, so a load can say so up front instead of
+---warning one jump at a time. A `deleted` step or annex entry names a file
+---the round removed on purpose: absent is its expected state, never
+---missing. A `renamed` step or entry names the new path in `file`, so it
+---checks like any live location (missing when the new path is gone, never
+---for the old one). `count` totals missing main steps and annex entries.
 ---@param t DebriefTour
----@return table<number, boolean> missing 1-based step indices
----@return integer count
+---@return table<number, boolean> missing 1-based step indices whose main file is gone
+---@return integer count missing locations (main steps plus also entries)
+---@return table<number, table<number, boolean>> missing_also step index -> also index -> true
 function M.missing_steps(t)
-  local missing, count = {}, 0
+  local missing, count, missing_also = {}, 0, {}
   for i, step in ipairs(t.steps) do
     if step.kind ~= "deleted" and vim.fn.filereadable(step.abs_path) == 0 then
       missing[i] = true
       count = count + 1
     end
+    for j, entry in ipairs(step.also or {}) do
+      if entry.kind ~= "deleted" and vim.fn.filereadable(entry.abs_path) == 0 then
+        if not missing_also[i] then
+          missing_also[i] = {}
+        end
+        missing_also[i][j] = true
+        count = count + 1
+      end
+    end
   end
-  return missing, count
+  return missing, count, missing_also
 end
 
 ---Per-(repository, branch) tour file under the data dir, mirroring
@@ -456,25 +476,16 @@ local function old_file_of(raw, file)
   return old_file
 end
 
----Validate one raw step and resolve its path against `root`.
----@param raw any
----@param i number
+---Resolve one raw location (a step's main file, or an `also` entry) whose
+---`file` the caller already validated: clamped lines, normalized kind and
+---old_file, arrow-form renames split, path resolved against `root`.
+---@param raw table
+---@param file string
+---@param at string location label for errors
 ---@param root string
----@return DebriefStep|nil
+---@return table|nil location fields shared by steps and also entries
 ---@return string|nil err
-local function parse_step(raw, i, root)
-  local at = string.format("step %d", i)
-  if type(raw) ~= "table" then
-    return nil, at .. ": not an object"
-  end
-  local file = pick(raw, { "file", "path" })
-  if type(file) ~= "string" or file == "" then
-    return nil, at .. ": missing file"
-  end
-  local why = pick(raw, { "why", "text", "explanation", "description", "summary", "title" })
-  if type(why) ~= "string" or why:gsub("%s+", "") == "" then
-    return nil, at .. ": missing why"
-  end
+local function location_of(raw, file, at, root)
   local line, err = line_of(pick(raw, { "line", "lnum", "start_line" }), at)
   if err then
     return nil, err
@@ -512,8 +523,78 @@ local function parse_step(raw, i, root)
     end_line = end_line,
     kind = kind,
     old_file = old_file,
-    why = why,
   }
+end
+
+---Annex locations folded into one step (`also` list), validated like main
+---locations but without their own `why`: the step's why speaks for the
+---group. A single object instead of a one-element list is accepted.
+---@param raw table step table carrying the optional `also` field
+---@param at string step label for errors
+---@param root string
+---@return DebriefAlso[]|nil
+---@return string|nil err
+local function parse_also(raw, at, root)
+  local raw_also = raw.also
+  if raw_also == nil then
+    return {}
+  end
+  if type(raw_also) ~= "table" then
+    return nil, at .. ": also is not a list"
+  end
+  if raw_also.file ~= nil or raw_also.path ~= nil then
+    raw_also = { raw_also }
+  end
+  local entries = {}
+  for j, entry_raw in ipairs(raw_also) do
+    local entry_at = string.format("%s also %d", at, j)
+    if type(entry_raw) ~= "table" then
+      return nil, entry_at .. ": not an object"
+    end
+    local file = pick(entry_raw, { "file", "path" })
+    if type(file) ~= "string" or file == "" then
+      return nil, entry_at .. ": missing file"
+    end
+    local entry, err = location_of(entry_raw, file, entry_at, root)
+    if err then
+      return nil, err
+    end
+    entries[#entries + 1] = entry
+  end
+  return entries
+end
+
+---Validate one raw step and resolve its path against `root`.
+---@param raw any
+---@param i number
+---@param root string
+---@return DebriefStep|nil
+---@return string|nil err
+local function parse_step(raw, i, root)
+  local at = string.format("step %d", i)
+  if type(raw) ~= "table" then
+    return nil, at .. ": not an object"
+  end
+  local file = pick(raw, { "file", "path" })
+  if type(file) ~= "string" or file == "" then
+    return nil, at .. ": missing file"
+  end
+  local why = pick(raw, { "why", "text", "explanation", "description", "summary", "title" })
+  if type(why) ~= "string" or why:gsub("%s+", "") == "" then
+    return nil, at .. ": missing why"
+  end
+  local step, err = location_of(raw, file, at, root)
+  if err then
+    return nil, err
+  end
+  step = assert(step)
+  local also, also_err = parse_also(raw, at, root)
+  if also_err then
+    return nil, also_err
+  end
+  step.why = why
+  step.also = also
+  return step
 end
 
 ---Parse decoded tour JSON into a validated tour. Accepts the documented
