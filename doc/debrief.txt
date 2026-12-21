@@ -217,56 +217,40 @@ DEBRIEF FORMAT                                *debrief-format*
     }
 
 `steps` must be non-empty; each step needs `file` and non-blank
-`why`. `line` defaults to 1, `end_line` is optional, `title` to
-`Debrief`; `summary` renders at the top of the HUD (capped at
-three lines).
-`timestamp` (epoch seconds), `repo`, `branch`, `head` (short
-HEAD; `HEAD` alias accepted), and `base` (the ref the round was
-diffed against) name the state the lines refer to and are kept on
-the debrief object. A step
-`kind` of "deleted" (aliases: `type`/`status`/`action`, other
-removal spellings, or `"deleted": true`) marks a removed file:
-never reported missing, and
-walking to it lands nowhere but counts visited; the HUD flags
-it with `D` just before the filename (`!` there marks a missing
-file). A step `kind` of "renamed" (aliases: `rename`/`move`/
-`moved`, or `"renamed": true`) marks a moved file: `file` is
-the new path (lines point there, walking lands there, reported
-missing when the new path is gone) and `old_file` (aliases:
-`renamed_from`/`from`/`old_path`/`previous_file`) is where it
-moved from; the HUD puts `M` just before the filename and shows
-`old -> new` when the old path is known. A renamed `file`
-written as `"old -> new"` splits into the pair, and an
-`old_file` alone marks the step moved too. A step may carry
-`also`: annex locations (`{file, line, end_line?, kind?,
-old_file?}`, like a step without its own `why`) folded into it
-for companions such as its tests or docs. They render as
-dash-bulleted rows under the `why` inside the step's block; step
-walks still land on the main `file`, and `]f`/`[f` (or
-`:Debrief also-next`/`also-prev`) cycles them opt-in, skipping
-missing/deleted entries. Missing annex files badge `!` on
-their row and count toward the title's missing total. Pair
-debrief with
-your own git-diff plugin for in-buffer before/after if you
-want it.
-Step paths resolve against the stored `repo` root when present
-(a stored debrief loaded from its own repo resolves against the
-current repo root instead), else the debrief file's directory;
-absolute paths are used as written. Bare arrays, aliases (`path`,
-`lnum`/`start_line`, `endLine`/`last_line`,
-`text`/`explanation`/`description`/`summary`/`title` (first
-present wins)), and numeric-string lines are accepted; values
-below 1 clamp to 1, an `end_line` before `line` clamps to `line`,
-and a jump past the file end clamps to the last line.
+`why`. `line` defaults to 1, `title` to `Debrief`; `end_line` is
+optional, `summary` tops the HUD (max 3 lines). Kept metadata:
+`timestamp`, `repo`, `branch`, `head`/`HEAD`, `base`.
 
-A malformed debrief fails the whole load, naming the offending step or
-path. Loading also warns by name when the tour is stale (its stored
-branch/head differ from the repo's) or step/annex files missing; the
-HUD badges both and re-derives the badges on `BufEnter`/
-`FocusGained`, so a checkout in another terminal is picked up
-without reloading. While watching, an invalid rewrite warns and keeps the old
-debrief; a valid one reloads in place, clamped, keeping the
-current step.
+`kind: "deleted"` is a gone file, never missing; walking counts
+it visited but lands nowhere; HUD shows `D` before the filename
+(`!` = missing).
+
+`kind: "renamed"`: `file` is the new path (lines/walking target
+it; missing if gone), `old_file` the old path; HUD shows `M`
+and `old -> new`. `"old -> new"` in `file`, or `old_file` alone,
+also marks it moved.
+
+`also` holds annex locations (`{file, line?, end_line?, kind?,
+old_file?}`; no `why` needed), shown under `why`. Step walks
+stay on the main `file`; `]f`/`[f` or `:Debrief also-next`/
+`also-prev` cycles the annex, skipping missing/deleted. Click
+lands, `<CR>` enters, `y` yanks; missing annex shows `!` and
+counts in the title total.
+
+Paths resolve against the current repo root for a stored debrief
+loaded from its own repo, else stored `repo`, else the debrief
+file's directory; absolute paths as written.
+
+Lenient parsing: bare arrays, alias keys (`path`, `lnum`,
+`renamed_from`, `"deleted": true`, etc.) and numeric-string
+lines are accepted. Lines <1 clamp to 1, `end_line` before
+`line` clamps to `line`, jumps past EOF clamp to the last line.
+
+A malformed debrief fails the load, naming the step/path.
+Stale branch/head or missing files warn and badge in the HUD,
+refreshed on `BufEnter`/`FocusGained`. While watching, an
+invalid rewrite warns and keeps the old debrief; a valid one
+reloads in place at the current step.
 
 HIGHLIGHT GROUPS                               *debrief-highlights*
 
