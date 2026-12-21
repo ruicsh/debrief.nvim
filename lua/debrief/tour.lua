@@ -5,7 +5,8 @@ local M = {}
 ---@field abs_path string absolute path the HUD jumps to
 ---@field line number first line to visit, >= 1
 ---@field end_line? number last line of the changed block; nil for a single line
----@field kind? string step role as written ("deleted" for a removed file), nil when absent
+---@field kind? string step role as written ("deleted" for a removed file, "renamed" for a moved one), nil when absent
+---@field old_file? string for a moved step, the path the file moved from (drives the HUD M/arrow even when `kind` names another role); nil otherwise
 ---@field why string one sentence on what changed here and why it exists
 
 ---A tour: steps in the order the agent wants them read.
@@ -291,7 +292,9 @@ end
 
 ---Step indices whose files no longer exist, so a load can say so up front
 ---instead of warning one jump at a time. A `deleted` step names a file the
----round removed on purpose: absent is its expected state, never missing.
+---round removed on purpose: absent is its expected state, never missing. A
+---`renamed` step names the new path in `file`, so it checks like any live
+---step (missing when the new path is gone, never for the old one).
 ---@param t DebriefTour
 ---@return table<number, boolean> missing 1-based step indices
 ---@return integer count
@@ -405,14 +408,18 @@ local function line_of(value, at)
   return math.max(1, math.floor(n))
 end
 
----Step role from `kind`/`type`/`status`, or a boolean `deleted`, normalized:
----every spelling of removal collapses to "deleted"; any other non-blank
----string is kept lowercased; anything else is nil.
+---Step role from `kind`/`type`/`status`, or a boolean `deleted`/`renamed`,
+---normalized: every spelling of removal collapses to "deleted" and of a
+---move to "renamed"; any other non-blank string is kept lowercased;
+---anything else is nil.
 ---@param raw table
 ---@return string|nil
 local function kind_of(raw)
   if raw.deleted == true then
     return "deleted"
+  end
+  if raw.renamed == true then
+    return "renamed"
   end
   local value = pick(raw, { "kind", "type", "status", "action" })
   if type(value) ~= "string" then
@@ -425,7 +432,28 @@ local function kind_of(raw)
   if kind == "delete" or kind == "removed" or kind == "removal" then
     return "deleted"
   end
+  if kind == "rename" or kind == "move" or kind == "moved" then
+    return "renamed"
+  end
   return kind
+end
+
+---Previous path of a renamed step (`old_file` and the spellings agents reach
+---for), or nil when absent, blank, not text, or the same as `file`: junk
+---drops instead of failing a load the step itself is fine.
+---@param raw table
+---@param file string
+---@return string|nil
+local function old_file_of(raw, file)
+  local value = pick(raw, { "old_file", "old_path", "renamed_from", "from", "previous_file" })
+  if type(value) ~= "string" then
+    return nil
+  end
+  local old_file = value:gsub("^%s+", ""):gsub("%s+$", "")
+  if old_file == "" or old_file == file then
+    return nil
+  end
+  return old_file
 end
 
 ---Validate one raw step and resolve its path against `root`.
@@ -459,6 +487,22 @@ local function parse_step(raw, i, root)
   if end_line and end_line < line then
     end_line = line
   end
+  local kind = kind_of(raw)
+  local old_file = old_file_of(raw, file)
+  if kind == "renamed" then
+    -- The arrow form agents copy from `git status` ("old -> new") splits
+    -- into the pair: new path in `file`, old one in `old_file`.
+    local from, to = file:match("^%s*(.-)%s*%->%s*(.-)%s*$")
+    if to and to ~= "" and from ~= to then
+      file = to
+      if old_file == file then
+        old_file = nil
+      end
+      if old_file == nil and from ~= "" then
+        old_file = from
+      end
+    end
+  end
   local expanded = expand_home(file)
   local abs_path = is_abs(expanded) and expanded or vim.fs.joinpath(root, expanded)
   return {
@@ -466,7 +510,8 @@ local function parse_step(raw, i, root)
     abs_path = vim.fs.normalize(abs_path),
     line = line,
     end_line = end_line,
-    kind = kind_of(raw),
+    kind = kind,
+    old_file = old_file,
     why = why,
   }
 end

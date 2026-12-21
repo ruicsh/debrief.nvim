@@ -117,8 +117,9 @@ function M.spinner_glyph(frame)
 end
 
 ---Display lines for `t` at `width` columns, plus the 1-based row range each
----step occupies and the byte spans of the filename and the line range on
----each step's location line (0-based starts, exclusive ends, for extmarks).
+---step occupies and the byte spans of the filename, the line range, and
+---the status column on each step's location line (0-based starts,
+---exclusive ends, for extmarks).
 ---Padded by one blank row top and bottom and one column left and right
 ---inside the border (the right column is left blank by wrapping `why`
 ---narrower, not by trailing spaces). Pure, so tests assert the layout
@@ -130,8 +131,9 @@ end
 ---@return { first: number, last: number }[] ranges
 ---@return { row: number, col_start: number, col_end: number }[] files
 ---@return { row: number, col_start: number, col_end: number }[] line_ranges
+---@return { row: number, col_start: number, col_end: number, group: string|nil }[] statuses
 function M.lines(t, width, missing_steps)
-  local lines, ranges, files, line_ranges = { "" }, {}, {}, {}
+  local lines, ranges, files, line_ranges, statuses = { "" }, {}, {}, {}, {}
   -- The summary heads the tour, capped at three lines so a verbose agent
   -- cannot push the steps below the HUD's height cap.
   if t.summary and t.summary:match("%S") then
@@ -160,26 +162,37 @@ function M.lines(t, width, missing_steps)
   for i, step in ipairs(t.steps) do
     local range = step.end_line and step.end_line ~= step.line and ("-" .. step.end_line) or ""
     local deleted = step.kind == "deleted"
-    local pad = " "
-    if not deleted and missing_steps and missing_steps[i] then
-      pad = "!"
+    local moved = not deleted and (step.kind == "renamed" or step.old_file ~= nil)
+    -- Status column, one char in the pad slot so numbers stay aligned:
+    -- D deleted, ! missing (wins over M: a broken step outranks its
+    -- provenance), M moved/renamed, blank otherwise.
+    local status = " "
+    local status_group
+    if deleted then
+      status = "D"
+      status_group = "DebriefStatusDeleted"
+    elseif missing_steps and missing_steps[i] then
+      status = "!"
+      status_group = "DebriefStatusMissing"
+    elseif moved then
+      status = "M"
+      status_group = "DebriefStatusMoved"
     end
-    local prefix = pad .. string.format("%d. ", i)
+    local prefix = status .. string.format("%d. ", i)
     local suffix = string.format(":%d%s", step.line, range)
-    -- The tag carries the delete flag on its own, so it is appended only
-    -- after the location fits: clamp the location, never the tag.
-    local tag = deleted and " [deleted]" or ""
-    local tag_width = vim.fn.strdisplaywidth(tag)
     local shown_file = step.file
+    if step.old_file and not deleted then
+      shown_file = step.old_file .. " -> " .. step.file
+    end
     local loc = prefix .. shown_file .. suffix
-    if vim.fn.strdisplaywidth(loc) + tag_width > width then
-      local budget = math.floor(width) - tag_width - vim.fn.strdisplaywidth(prefix) - vim.fn.strdisplaywidth(suffix)
-      shown_file = middle_truncate(step.file, budget)
+    if vim.fn.strdisplaywidth(loc) > width then
+      local budget = math.floor(width) - vim.fn.strdisplaywidth(prefix) - vim.fn.strdisplaywidth(suffix)
+      shown_file = middle_truncate(shown_file, budget)
       loc = prefix .. shown_file .. suffix
       -- A tiny budget makes middle_truncate emit at least "x...", which
       -- can still overflow; the tail clamp is the final bound.
-      if vim.fn.strdisplaywidth(loc) + tag_width > width then
-        loc = truncate(loc, math.floor(width) - tag_width)
+      if vim.fn.strdisplaywidth(loc) > width then
+        loc = truncate(loc, math.floor(width))
       end
     end
     -- Byte spans of the shown filename and its line range: `#prefix` and
@@ -192,7 +205,7 @@ function M.lines(t, width, missing_steps)
       col_start = math.min(#loc, file_end),
       col_end = math.min(#loc, file_end + #suffix),
     }
-    loc = loc .. tag
+    statuses[i] = { row = #lines + 1, col_start = 0, col_end = 1, group = status_group }
     table.insert(lines, loc)
     local first = #lines
     for _, text in ipairs(wrap(step.why, why_width)) do
@@ -201,7 +214,7 @@ function M.lines(t, width, missing_steps)
     ranges[i] = { first = first, last = #lines }
   end
   table.insert(lines, "")
-  return lines, ranges, files, line_ranges
+  return lines, ranges, files, line_ranges, statuses
 end
 
 ---Display lines for the pending (waiting-for-the-agent) state at `width`

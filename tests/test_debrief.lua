@@ -243,17 +243,22 @@ local function main()
   end
   eq(marked_missing, true, "hud marks a missing step with !")
   local deleted_lines = hud._lines(deleted_tour, 40)
-  local tagged_deleted, spaced_deleted = false, false
+  local status_deleted, tagged_deleted = false, false
   for _, line in ipairs(deleted_lines) do
     if line:find("1. gone.ts:1", 1, true) then
+      status_deleted = line:sub(1, 1) == "D"
       tagged_deleted = line:find("[deleted]", 1, true) ~= nil
-      spaced_deleted = line:sub(1, 1) == " "
     end
   end
-  eq(tagged_deleted, true, "hud tags a deleted step [deleted]")
-  eq(spaced_deleted, true, "hud puts no - or ! pad on a deleted step")
+  eq(status_deleted, true, "hud puts D in the status column of a deleted step")
+  eq(tagged_deleted, false, "hud puts no [deleted] tag on a deleted step")
+  eq(
+    assert(select(5, hud._lines(deleted_tour, 40))[1]).group,
+    "DebriefStatusDeleted",
+    "render names the deleted status group"
+  )
   do
-    -- hud lines: on a narrow HUD the [deleted] tag survives truncation.
+    -- hud lines: on a narrow HUD the D status survives truncation.
     local narrow_tour = assert(tour_mod.parse({
       steps = {
         { file = "very/long/path/to/some/file.lua", line = 12, why = "Removed.", kind = "deleted" },
@@ -261,8 +266,102 @@ local function main()
     }, "/repo", "/repo/.debrief.json"))
     local narrow_lines = hud._lines(narrow_tour, 20)
     local narrow_loc = assert(narrow_lines[2])
-    eq(narrow_loc:sub(-10), " [deleted]", "hud keeps the [deleted] tag at a narrow width")
+    eq(narrow_loc:sub(1, 1), "D", "hud keeps the D status at a narrow width")
     eq(vim.fn.strdisplaywidth(narrow_loc) <= 20, true, "hud narrow deleted location fits the width")
+  end
+  do
+    -- parse + hud lines: a renamed step names the new path in `file` and
+    -- the old one in `old_file` (every spelling; the arrow form splits,
+    -- junk drops). The HUD shows old -> new with M in the status column
+    -- (D for deleted); a missing mark wins over M, and no tag trails.
+    local renamed_tour = assert(tour_mod.parse({
+      steps = {
+        { file = "new.lua", old_file = "old.lua", line = 2, why = "Moved.", kind = "renamed" },
+        { file = "c.lua", renamed_from = "b.lua", line = 1, why = "Also moved.", kind = "rename" },
+        { file = "e.lua -> d.lua", line = 1, why = "Arrow form.", kind = "renamed" },
+        { file = "f.lua", old_file = 42, line = 1, why = "Junk old path drops.", kind = "renamed" },
+        { file = "h.lua", from = "g.lua", line = 1, why = "Boolean flag.", renamed = true },
+        { file = "j.lua", old_file = "i.lua", line = 1, why = "Moved spelling.", kind = "moved" },
+        { file = "l.lua", old_file = "k.lua", line = 1, why = "Core kind, moved file.", kind = "core" },
+        { file = "o.lua -> n.lua", old_file = "n.lua", line = 1, why = "Arrow with stale old.", kind = "renamed" },
+        { file = "p.lua", old_file = "p.lua", line = 1, why = "Same old and new.", kind = "renamed" },
+      },
+    }, root, root .. "/.debrief.json"))
+    local renamed_step = assert(renamed_tour.steps[1])
+    eq(renamed_step.kind, "renamed", "parse keeps renamed kind")
+    eq(renamed_step.file, "new.lua", "parse keeps the new path as file")
+    eq(renamed_step.old_file, "old.lua", "parse keeps old_file")
+    eq(renamed_step.abs_path, "/repo/new.lua", "parse resolves a renamed step to the new path")
+    eq(assert(renamed_tour.steps[2]).kind, "renamed", "parse normalizes rename to renamed")
+    eq(assert(renamed_tour.steps[2]).old_file, "b.lua", "parse accepts renamed_from alias")
+    local arrow_step = assert(renamed_tour.steps[3])
+    eq(arrow_step.file, "d.lua", "parse splits the arrow form to the new path")
+    eq(arrow_step.old_file, "e.lua", "parse splits the arrow form old path")
+    eq(assert(renamed_tour.steps[4]).old_file, nil, "parse drops a non-string old_file")
+    eq(assert(renamed_tour.steps[5]).kind, "renamed", "parse reads a boolean renamed flag")
+    eq(assert(renamed_tour.steps[5]).old_file, "g.lua", "parse accepts the from alias")
+    eq(assert(renamed_tour.steps[6]).kind, "renamed", "parse normalizes moved to renamed")
+    eq(assert(renamed_tour.steps[7]).kind, "core", "parse keeps a core kind beside old_file")
+    eq(assert(renamed_tour.steps[7]).old_file, "k.lua", "parse keeps old_file beside a core kind")
+    local arrow_stale_step = assert(renamed_tour.steps[8])
+    eq(arrow_stale_step.file, "n.lua", "parse splits the arrow form beside an explicit old_file")
+    eq(arrow_stale_step.old_file, "o.lua", "parse drops an old_file equal to the new path")
+    eq(assert(renamed_tour.steps[9]).old_file, nil, "parse drops an old_file equal to file")
+    local _, renamed_missing = tour_mod.missing_steps(renamed_tour)
+    eq(renamed_missing, 9, "renamed steps are missing when the new path is gone")
+    local renamed_lines, _, renamed_files, _, renamed_statuses = hud._lines(renamed_tour, 60)
+    local arrow_loc, status_arrow, status_bare, tagged_renamed, status_core = nil, false, false, false, false
+    for _, line in ipairs(renamed_lines) do
+      if line:find("1. old.lua -> new.lua:2", 1, true) then
+        arrow_loc = line
+        status_arrow = line:sub(1, 1) == "M"
+      end
+      if line:find("4. f.lua:1", 1, true) then
+        status_bare = line:sub(1, 1) == "M"
+        tagged_renamed = line:find("[renamed]", 1, true) ~= nil
+      end
+      if line:find("7. k.lua -> l.lua:1", 1, true) then
+        status_core = line:sub(1, 1) == "M"
+      end
+    end
+    eq(arrow_loc ~= nil, true, "hud shows old -> new for a renamed step")
+    eq(status_arrow, true, "hud puts M in the status column of a renamed step")
+    eq(status_bare, true, "hud puts M in the status column without an old path")
+    eq(status_core, true, "hud puts M for an old_file beside a core kind")
+    eq(tagged_renamed, false, "hud puts no [renamed] tag on a renamed step")
+    eq(assert(renamed_statuses[1]).group, "DebriefStatusMoved", "render names the moved status group")
+    eq(assert(renamed_statuses[4]).group, "DebriefStatusMoved", "render names the moved status group sans path")
+    local renamed_missing_lines, _, _, _, renamed_missing_statuses = hud._lines(renamed_tour, 60, { [1] = true })
+    eq(assert(renamed_missing_lines[2]):sub(1, 1), "!", "hud missing mark wins over M in the status column")
+    eq(
+      assert(renamed_missing_statuses[1]).group,
+      "DebriefStatusMissing",
+      "render names the missing status group when it wins"
+    )
+    local arrow_file = assert(renamed_files[1])
+    eq(
+      assert(renamed_lines[arrow_file.row]):sub(math.floor(arrow_file.col_start) + 1, math.floor(arrow_file.col_end)),
+      "old.lua -> new.lua",
+      "hud filename span covers the whole old -> new display"
+    )
+    local narrow_renamed = assert(tour_mod.parse({
+      steps = {
+        {
+          file = "very/long/path/to/some/newfile.lua",
+          old_file = "very/long/path/to/some/oldfile.lua",
+          line = 12,
+          why = "Moved.",
+          kind = "renamed",
+        },
+      },
+    }, "/repo", "/repo/.debrief.json"))
+    local narrow_renamed_lines = hud._lines(narrow_renamed, 20)
+    eq(
+      vim.fn.strdisplaywidth(assert(narrow_renamed_lines[2])) <= 20,
+      true,
+      "hud narrow renamed location fits the width"
+    )
+    eq(assert(narrow_renamed_lines[2]):sub(1, 1), "M", "hud keeps the M status at a narrow width")
   end
   local missing_set, missing_count = tour_mod.missing_steps(parsed)
   eq(missing_count, 2, "missing check counts files that do not exist")
@@ -410,11 +509,55 @@ local function main()
   })
   local based_text = prompt_mod.build(base_repo .. "/.debrief.json", base_repo, "main")
   contains(based_text, '"base": "main"', "prompt stamps the explicit base")
-  contains(based_text, "git diff main...HEAD", "prompt inspects the diff against the base")
+  contains(based_text, "git diff --name-status --find-renames main...HEAD", "prompt inspects renames against the base")
   local invalid_base_text = prompt_mod.build(base_repo .. "/.debrief.json", base_repo, "--upload-pack=touch")
   contains(invalid_base_text, '"base": null', "option-shaped base is dropped")
   eq(invalid_base_text:find("--upload-pack", 1, true), nil, "invalid base never reaches the prompt")
   vim.fn.delete(base_repo, "rf")
+
+  -- prompt: renames surface as R lines with both paths (staged in status,
+  -- committed in the base diff), never as a bare new name hiding the old.
+  do
+    local rename_repo = vim.fn.tempname()
+    vim.fn.mkdir(rename_repo, "p")
+    run_git({ "git", "init", "-q", "-b", "main", rename_repo })
+    vim.fn.writefile({ "one", "two", "three" }, rename_repo .. "/old.lua")
+    run_git({ "git", "-C", rename_repo, "add", "." })
+    run_git({
+      "git",
+      "-C",
+      rename_repo,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-q",
+      "-m",
+      "init",
+    })
+    run_git({ "git", "-C", rename_repo, "checkout", "-qb", "feature" })
+    run_git({ "git", "-C", rename_repo, "mv", "old.lua", "new.lua" })
+    local staged_text = prompt_mod.build(rename_repo .. "/.debrief.json", rename_repo)
+    contains(staged_text, "R  old.lua -> new.lua", "prompt lists a staged rename with both paths")
+    run_git({
+      "git",
+      "-C",
+      rename_repo,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-q",
+      "-m",
+      "rename",
+    })
+    local committed_text = prompt_mod.build(rename_repo .. "/.debrief.json", rename_repo, "main")
+    contains(committed_text, "R100\told.lua\tnew.lua", "prompt lists a committed rename with both paths")
+    contains(committed_text, "old_file", "prompt tells the agent the renamed step shape")
+    vim.fn.delete(rename_repo, "rf")
+  end
 
   -- deliver: a direct agent session is a plain subprocess — a fake
   -- `opencode` on PATH stands in for the real CLI (stdin prompt, then exit).
@@ -792,6 +935,12 @@ local function main()
     local line_range_hl = vim.api.nvim_get_hl(0, { name = "DebriefLineRange", link = false })
     local comment_hl = vim.api.nvim_get_hl(0, { name = "Comment", link = false })
     eq(line_range_hl.fg, comment_hl.fg, "DebriefLineRange takes the Comment foreground")
+    local status_deleted_link = vim.api.nvim_get_hl(0, { name = "DebriefStatusDeleted", link = true })
+    eq(status_deleted_link.link, "Removed", "DebriefStatusDeleted links to Removed by default")
+    local status_moved_link = vim.api.nvim_get_hl(0, { name = "DebriefStatusMoved", link = true })
+    eq(status_moved_link.link, "Changed", "DebriefStatusMoved links to Changed by default")
+    local status_missing_link = vim.api.nvim_get_hl(0, { name = "DebriefStatusMissing", link = true })
+    eq(status_missing_link.link, "DiagnosticWarn", "DebriefStatusMissing links to DiagnosticWarn by default")
   end
 
   vim.api.nvim_set_hl(0, "Visual", { fg = 0xff0000, bg = 0x646464 })
@@ -1551,6 +1700,74 @@ local function main()
   eq(del_status.missing_count, 0, "set_tour never reports a deleted step missing")
   eq(hud.goto_index(1), true, "goto a deleted step succeeds")
   eq(hud.goto_index(2), true, "goto past a deleted step lands on the live file")
+
+  -- renamed steps: the new path exists, so never missing; goto lands there.
+  do
+    local ren_tour = assert(tour_mod.parse({
+      title = "Ren",
+      steps = {
+        { file = "a.ts", old_file = "gone.ts", line = 1, why = "Moved here.", kind = "renamed" },
+      },
+    }, stale_dir, stale_dir .. "/ren.json"))
+    local ren_status = hud.set_tour(ren_tour)
+    eq(ren_status.missing_count, 0, "set_tour never reports a renamed step with a live new path missing")
+    eq(hud.goto_index(1), true, "goto a renamed step succeeds")
+    eq(vim.fn.expand("%:t"), "a.ts", "goto a renamed step lands on the new path")
+    local status_marked = false
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local ren_hud_buf = vim.api.nvim_win_get_buf(win)
+        for _, mark in
+          ipairs(
+            vim.api.nvim_buf_get_extmarks(
+              ren_hud_buf,
+              vim.api.nvim_get_namespaces()["debrief.hud"],
+              0,
+              -1,
+              { details = true }
+            )
+          )
+        do
+          if mark[4].hl_group == "DebriefStatusMoved" then
+            status_marked = true
+          end
+        end
+      end
+    end
+    eq(status_marked, true, "HUD paints the M status with DebriefStatusMoved")
+    local status_tour = assert(tour_mod.parse({
+      title = "St",
+      steps = {
+        { file = "gone.ts", line = 1, why = "Del.", kind = "deleted" },
+        { file = "miss.ts", line = 1, why = "Miss." },
+      },
+    }, stale_dir, stale_dir .. "/status.json"))
+    hud.set_tour(status_tour)
+    hud.goto_index(1)
+    local painted_groups = {}
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local status_hud_buf = vim.api.nvim_win_get_buf(win)
+        for _, mark in
+          ipairs(
+            vim.api.nvim_buf_get_extmarks(
+              status_hud_buf,
+              vim.api.nvim_get_namespaces()["debrief.hud"],
+              0,
+              -1,
+              { details = true }
+            )
+          )
+        do
+          if mark[4].hl_group then
+            painted_groups[mark[4].hl_group] = true
+          end
+        end
+      end
+    end
+    eq(painted_groups.DebriefStatusDeleted, true, "HUD paints the D status with DebriefStatusDeleted")
+    eq(painted_groups.DebriefStatusMissing, true, "HUD paints the ! status with DebriefStatusMissing")
+  end
   ar._command({ "close" })
   vim.fn.delete(stale_dir, "rf")
 

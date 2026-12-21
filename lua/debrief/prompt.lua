@@ -213,22 +213,28 @@ local function cap_lines(out)
 end
 
 ---Changed files in `root`, one `git status --porcelain` line each, capped.
----Empty outside a repository or on a clean tree; the agent still runs its
----own git commands.
+---`--find-renames` keeps a staged rename paired (`R  old -> new`) even
+---under a `diff.renames=false` config, where it would read as a separate
+---delete plus add. Empty outside a repository or on a clean tree; the
+---agent still runs its own git commands.
 ---@param root string
 ---@return string[]
 local function changed_files(root)
-  local out = git_lines(root, { "status", "--porcelain" })
+  local out = git_lines(root, { "status", "--porcelain", "--find-renames" })
   return out and cap_lines(out) or {}
 end
 
----Files changed vs `base` (`git diff --name-only base...HEAD`), capped;
----this is what names a committed round, where status alone is clean.
+---Files changed vs `base` (`git diff --name-status --find-renames
+---base...HEAD`), capped; this is what names a committed round, where
+---status alone is clean. `--name-status` (not `--name-only`) plus explicit
+---rename detection keeps both paths of a rename (`R100 old new`) instead
+---of a bare new name — or, with renames off, an unrelated-looking add and
+---delete.
 ---@param root string
 ---@param base string
 ---@return string[]
 local function changed_vs_base(root, base)
-  local out = git_lines(root, { "diff", "--name-only", base .. "...HEAD" })
+  local out = git_lines(root, { "diff", "--name-status", "--find-renames", base .. "...HEAD" })
   return out and cap_lines(out) or {}
 end
 
@@ -277,12 +283,12 @@ end
 function M.build(path, root, base)
   local base_ref = M.resolve_base(root, base)
   local meta = tour_mod.meta(root, base_ref)
-  local inspect_line =
-    "Inspect the changes yourself (git status, git diff, and the current files), then write this JSON:"
+  local inspect_line = "Inspect the changes yourself (git status --find-renames, git diff, and the current "
+    .. "files), then write this JSON:"
   if base_ref then
-    inspect_line = "Inspect the changes yourself (git diff "
+    inspect_line = "Inspect the changes yourself (git diff --name-status --find-renames "
       .. base_ref
-      .. "...HEAD, git status, and the current files), then write this JSON:"
+      .. "...HEAD, git status --find-renames, and the current files), then write this JSON:"
   end
   local meta_rule = "- Copy the meta fields (timestamp, repo, branch, head"
     .. (base_ref and ", base" or "")
@@ -317,20 +323,24 @@ function M.build(path, root, base)
     "- Every line/end_line must point at the current code. Open each file at the lines you claim; never copy line numbers from a diff hunk header unchecked.",
     "- why is one sentence on the reason for the change, not a restatement of the code.",
     "- Cover every file you changed. No waypoints for unchanged code.",
-    '- kind labels the step role ("entry", "core", "support", "test", "config", "docs"); for a file you deleted or renamed away use "kind": "deleted" with its old path instead of skipping it.',
+    '- kind labels the step role ("entry", "core", "support", "test", "config", "docs"); for a file you deleted use "kind": "deleted" with its old path instead of skipping it.',
+    '- for a renamed file use one step with "kind": "renamed", the new path in "file" and the old path in "old_file", lines pointing at the new file (no separate deleted step for the old path); an unstaged plain mv shows as a deletion plus an untracked file, so match those by content when they are the same file.',
     "- Write only the JSON to the file, then reply with a one-line summary of the round.",
   }
   local changed = changed_files(root)
   if #changed > 0 then
     table.insert(lines, "")
-    table.insert(lines, "Changed files right now (git status --porcelain):")
+    table.insert(lines, "Changed files right now (git status --porcelain --find-renames):")
     vim.list_extend(lines, changed)
   end
   if base_ref then
     local vs_base = changed_vs_base(root, base_ref)
     if #vs_base > 0 then
       table.insert(lines, "")
-      table.insert(lines, "Changed files vs " .. base_ref .. " (git diff --name-only " .. base_ref .. "...HEAD):")
+      table.insert(
+        lines,
+        "Changed files vs " .. base_ref .. " (git diff --name-status --find-renames " .. base_ref .. "...HEAD):"
+      )
       vim.list_extend(lines, vs_base)
     end
   end

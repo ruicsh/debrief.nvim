@@ -255,9 +255,11 @@ local function paint()
   local files = {}
   ---@type { row: number, col_start: number, col_end: number }[]
   local line_ranges = {}
+  ---@type { row: number, col_start: number, col_end: number, group: string|nil }[]
+  local statuses = {}
   if tour and not pending then
     local ranges
-    lines, ranges, files, line_ranges = render.lines(tour, width, missing)
+    lines, ranges, files, line_ranges, statuses = render.lines(tour, width, missing)
     last_ranges = ranges
     cur = ranges[index]
   else
@@ -297,6 +299,18 @@ local function paint()
         hl_group = "DebriefFile",
         priority = 110,
       })
+    end
+    -- Status icons (D/M/!) keep their own colour on every step too, at
+    -- the same priority as the filename; a blank status has no group.
+    for _, status in ipairs(statuses) do
+      if status.group then
+        vim.api.nvim_buf_set_extmark(buf, hud_ns, status.row - 1, status.col_start, {
+          end_row = status.row - 1,
+          end_col = status.col_end,
+          hl_group = status.group,
+          priority = 110,
+        })
+      end
     end
     -- Line ranges sit dimmed beside the filename on every step, whatever
     -- the row highlight does; skip a span the tail truncation erased.
