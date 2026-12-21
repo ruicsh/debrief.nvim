@@ -240,7 +240,7 @@ written as `"old -> new"` splits into the pair, and an
 `also`: annex locations (`{file, line, end_line?, kind?,
 old_file?}`, like a step without its own `why`) folded into it
 for companions such as its tests or docs. They render as
-indented rows under the `why` inside the step's block; step
+dash-bulleted rows under the `why` inside the step's block; step
 walks still land on the main `file`, and `]f`/`[f` (or
 `:Debrief also-next`/`also-prev`) cycles them opt-in, skipping
 missing/deleted entries. Missing annex files badge `!` on
