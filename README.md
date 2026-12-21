@@ -24,7 +24,7 @@ An agent-written debrief of a coding round, shown in a floating HUD: ordered `fi
 }
 ```
 
-No global keymaps are installed; add your own via `keys` as above. The HUD gets buffer-local keys (see Commands). The `nvim-web-devicons` dependency is optional: with it installed by any spec, HUD location lines show its file icon before each filename; without it, debrief works as before (see `hud.devicons` under Options).
+No global keymaps are installed; add your own via `keys` as above. The HUD gets buffer-local keys (see Commands). The `nvim-web-devicons` dependency is optional and off by default: HUD location lines show plain filenames unless `hud.devicons = true` and the plugin is installed by any spec, in which case each filename is preceded by its file icon (see `hud.devicons` under Options).
 
 ## Usage
 
@@ -50,7 +50,7 @@ opts = {
     position = "top_right", -- corner: top_right | top_left | bottom_right | bottom_left
     width = 0.42,           -- fraction of the editor width
     border = "rounded",     -- any border nvim_open_win accepts (string or table)
-    devicons = true,        -- show nvim-web-devicons file icons before HUD filenames when installed; false hides them
+    devicons = false,       -- show nvim-web-devicons file icons before HUD filenames when installed; true opts in
   },
   agent = { -- direct agent CLI for :Debrief request, spawned headless in a fresh session
     tool = nil,  -- "opencode"|"claude"|"codex"|"copilot"|"gemini"|"pi"; nil = first installed
@@ -154,7 +154,7 @@ Unknown subcommands warn and list the valid ones. Subcommand names complete; aft
 | `DebriefAlsoFile`  | Annex (`also`) filenames in the HUD            | Links to `Comment` (dimmed behind the main file)                                                    |
 | `DebriefLineRange` | Step line ranges in the HUD (`:10-20`)         | Links to `Comment`                                                                                  |
 | `DebriefStatus`    | Status icons in HUD (`D`/`M`/`!`)              | Links to `Comment` (dim, like `DebriefLineRange`)                                                   |
-| `DevIcon*`         | File icons in HUD (from nvim-web-devicons)     | Defined by nvim-web-devicons; absent when `hud.devicons = false` or the plugin is not installed     |
+| `DevIcon*`         | File icons in HUD (from nvim-web-devicons)     | Defined by nvim-web-devicons; absent unless `hud.devicons = true` and the plugin is installed      |
 | `DebriefWhy`       | Current step's `why`, shown inline in the code | Links to `Comment`                                                                                  |
 
 The other groups are set with `default = true` and re-derived on `:colorscheme`, so your own definitions win (set yours before `setup()`); `DebriefHudCursor` is derived from `DebriefCurrent` instead (re-derived whenever the HUD takes focus, so restyle that row and the cursor follows):
@@ -166,7 +166,7 @@ vim.api.nvim_set_hl(0, "DebriefTitle", { link = "String" })
 ## Requirements
 
 - Neovim >= 0.12
-- [nvim-web-devicons](https://github.com/nvim-tree/nvim-web-devicons) (optional; when installed, HUD location lines show its file icon before each filename in its own `DevIcon*` colours — set `hud.devicons = false` to hide)
+- [nvim-web-devicons](https://github.com/nvim-tree/nvim-web-devicons) (optional; set `hud.devicons = true` to show its file icon before each HUD filename in its own `DevIcon*` colours when installed)
 - git (optional; without it, the default store keys off the current directory and relative explicit paths resolve against it)
 - For `:Debrief request`: `opencode`, `claude`, `codex`, `copilot`, `gemini`, or `pi` on PATH, or a custom `request.sink`. With no sink, no `agent.tool` set, and no supported CLI installed, the prompt is copied to the clipboard instead.
 

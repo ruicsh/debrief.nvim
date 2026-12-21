@@ -32,9 +32,10 @@ commands yourself. The HUD gets buffer-local keys (see
       opts = {},
     }
 
-The `nvim-web-devicons` dependency is optional: with it installed by
-any spec, HUD location lines show its file icon before each filename;
-without it, debrief works as before (see `hud.devicons` under
+The `nvim-web-devicons` dependency is optional and off by default:
+HUD location lines show plain filenames unless `hud.devicons = true`
+and the plugin is installed by any spec, in which case each filename
+is preceded by its file icon (see `hud.devicons` under
 |debrief-options|).
 
 USAGE                                             *debrief-usage*
@@ -92,8 +93,8 @@ OPTIONS                                       *debrief-options*
         width = 0.42,           -- fraction of the editor width
         border = "rounded",     -- any border nvim_open_win accepts
                                 -- (string or table)
-        devicons = true,        -- show nvim-web-devicons file icons before
-                                -- HUD filenames when installed; false hides
+        devicons = false,       -- show nvim-web-devicons file icons before
+                                -- HUD filenames when installed; true opts in
       },
       agent = {                 -- direct agent CLI for :Debrief request,
                                 -- spawned headless in a fresh session
@@ -290,7 +291,9 @@ Group               Where                  Default
 `DebriefStatus`     Status icons (D/M/!)   Links to `Comment`
                     in HUD
 `DevIcon*`          File icons in HUD      Defined by nvim-web-devicons
-                    (nvim-web-devicons)    (absent when disabled/missing)
+                    (nvim-web-devicons)    (absent unless
+                                            hud.devicons = true and
+                                            plugin installed)
 `DebriefWhy`        Current step's `why`,  Links to `Comment`
                     shown inline in the
                     code
@@ -305,9 +308,9 @@ restyle that row and the cursor follows):
 
 REQUIREMENTS                                *debrief-requirements*
 
-Neovim >= 0.12. nvim-web-devicons is optional: when installed, HUD
-location lines show its file icon before each filename in its own
-`DevIcon*` colours (`hud.devicons = false` hides them). git is
+Neovim >= 0.12. nvim-web-devicons is optional and off by default:
+set `hud.devicons = true` to show its file icon before each HUD
+filename in its own `DevIcon*` colours when installed. git is
 optional: without it, the default store keys off the current
 directory and relative explicit paths resolve against it. For
 `:Debrief request`, one agent CLI is enough (`opencode`, `claude`,
