@@ -235,28 +235,29 @@ local function main()
   -- hud lines + missing check: a missing step file is marked in the HUD
   -- and reported by index, without failing the load.
   local missing_lines = hud._lines(parsed, 40, { [2] = true })
-  local marked_missing = false
-  for _, line in ipairs(missing_lines) do
-    if line:find("2. src/auth.ts:3", 1, true) then
-      marked_missing = line:sub(1, 1) == "!"
-    end
-  end
-  eq(marked_missing, true, "hud marks a missing step with !")
+  local span_status = assert(select(5, hud._lines(parsed, 40, { [2] = true }))[2])
+  eq(
+    assert(missing_lines[span_status.row]):sub(span_status.col_start + 1, span_status.col_end),
+    "!",
+    "hud marks a missing step with ! just before its filename"
+  )
+  span_status = assert(select(5, hud._lines(parsed, 40, { [2] = true }))[1])
+  eq(span_status.col_start, span_status.col_end, "hud gives an unmarked step no status icon")
   local deleted_lines = hud._lines(deleted_tour, 40)
-  local status_deleted, tagged_deleted = false, false
+  local tagged_deleted = false
   for _, line in ipairs(deleted_lines) do
-    if line:find("1. gone.ts:1", 1, true) then
-      status_deleted = line:sub(1, 1) == "D"
+    if line:find("1. D gone.ts:1", 1, true) then
       tagged_deleted = line:find("[deleted]", 1, true) ~= nil
     end
   end
-  eq(status_deleted, true, "hud puts D in the status column of a deleted step")
   eq(tagged_deleted, false, "hud puts no [deleted] tag on a deleted step")
+  span_status = assert(select(5, hud._lines(deleted_tour, 40))[1])
   eq(
-    assert(select(5, hud._lines(deleted_tour, 40))[1]).group,
-    "DebriefStatusDeleted",
-    "render names the deleted status group"
+    assert(deleted_lines[span_status.row]):sub(span_status.col_start + 1, span_status.col_end),
+    "D",
+    "hud puts D just before the filename of a deleted step"
   )
+  eq(span_status.group, "DebriefStatus", "render names the deleted status group")
   do
     -- hud lines: on a narrow HUD the D status survives truncation.
     local narrow_tour = assert(tour_mod.parse({
@@ -266,14 +267,14 @@ local function main()
     }, "/repo", "/repo/.debrief.json"))
     local narrow_lines = hud._lines(narrow_tour, 20)
     local narrow_loc = assert(narrow_lines[2])
-    eq(narrow_loc:sub(1, 1), "D", "hud keeps the D status at a narrow width")
+    eq(narrow_loc:find(" D ", 1, true) ~= nil, true, "hud keeps the D status at a narrow width")
     eq(vim.fn.strdisplaywidth(narrow_loc) <= 20, true, "hud narrow deleted location fits the width")
   end
   do
     -- parse + hud lines: a renamed step names the new path in `file` and
     -- the old one in `old_file` (every spelling; the arrow form splits,
-    -- junk drops). The HUD shows old -> new with M in the status column
-    -- (D for deleted); a missing mark wins over M, and no tag trails.
+    -- junk drops). The HUD shows old -> new with M just before the
+    -- filename (D for deleted); a missing mark wins over M, and no tag trails.
     local renamed_tour = assert(tour_mod.parse({
       steps = {
         { file = "new.lua", old_file = "old.lua", line = 2, why = "Moved.", kind = "renamed" },
@@ -312,32 +313,44 @@ local function main()
     local renamed_lines, _, renamed_files, _, renamed_statuses = hud._lines(renamed_tour, 60)
     local arrow_loc, status_arrow, status_bare, tagged_renamed, status_core = nil, false, false, false, false
     for _, line in ipairs(renamed_lines) do
-      if line:find("1. old.lua -> new.lua:2", 1, true) then
+      if line:find("1. M old.lua -> new.lua:2", 1, true) then
         arrow_loc = line
-        status_arrow = line:sub(1, 1) == "M"
+        status_arrow = line:find(" M old.lua", 1, true) ~= nil
       end
-      if line:find("4. f.lua:1", 1, true) then
-        status_bare = line:sub(1, 1) == "M"
+      if line:find("4. M f.lua:1", 1, true) then
+        status_bare = line:find(" M f.lua", 1, true) ~= nil
         tagged_renamed = line:find("[renamed]", 1, true) ~= nil
       end
-      if line:find("7. k.lua -> l.lua:1", 1, true) then
-        status_core = line:sub(1, 1) == "M"
+      if line:find("7. M k.lua -> l.lua:1", 1, true) then
+        status_core = line:find(" M k.lua", 1, true) ~= nil
       end
     end
     eq(arrow_loc ~= nil, true, "hud shows old -> new for a renamed step")
-    eq(status_arrow, true, "hud puts M in the status column of a renamed step")
-    eq(status_bare, true, "hud puts M in the status column without an old path")
-    eq(status_core, true, "hud puts M for an old_file beside a core kind")
+    eq(status_arrow, true, "hud puts M just before the filename of a renamed step")
+    eq(status_bare, true, "hud puts M just before the filename without an old path")
+    eq(status_core, true, "hud puts M just before the filename for an old_file beside a core kind")
     eq(tagged_renamed, false, "hud puts no [renamed] tag on a renamed step")
-    eq(assert(renamed_statuses[1]).group, "DebriefStatusMoved", "render names the moved status group")
-    eq(assert(renamed_statuses[4]).group, "DebriefStatusMoved", "render names the moved status group sans path")
-    local renamed_missing_lines, _, _, _, renamed_missing_statuses = hud._lines(renamed_tour, 60, { [1] = true })
-    eq(assert(renamed_missing_lines[2]):sub(1, 1), "!", "hud missing mark wins over M in the status column")
+    local moved_status = assert(renamed_statuses[1])
     eq(
-      assert(renamed_missing_statuses[1]).group,
-      "DebriefStatusMissing",
-      "render names the missing status group when it wins"
+      assert(renamed_lines[moved_status.row]):sub(moved_status.col_start + 1, moved_status.col_end),
+      "M",
+      "render spans the M icon before the filename"
     )
+    eq(moved_status.group, "DebriefStatus", "render names the moved status group")
+    moved_status = assert(renamed_statuses[4])
+    eq(
+      assert(renamed_lines[moved_status.row]):sub(moved_status.col_start + 1, moved_status.col_end),
+      "M",
+      "render spans the M icon sans path"
+    )
+    local renamed_missing_lines, _, _, _, renamed_missing_statuses = hud._lines(renamed_tour, 60, { [1] = true })
+    moved_status = assert(renamed_missing_statuses[1])
+    eq(
+      assert(renamed_missing_lines[moved_status.row]):sub(moved_status.col_start + 1, moved_status.col_end),
+      "!",
+      "hud missing mark wins over M just before the filename"
+    )
+    eq(moved_status.group, "DebriefStatus", "render names the missing status group when it wins")
     local arrow_file = assert(renamed_files[1])
     eq(
       assert(renamed_lines[arrow_file.row]):sub(arrow_file.col_start + 1, arrow_file.col_end),
@@ -361,7 +374,7 @@ local function main()
       true,
       "hud narrow renamed location fits the width"
     )
-    eq(assert(narrow_renamed_lines[2]):sub(1, 1), "M", "hud keeps the M status at a narrow width")
+    eq(assert(narrow_renamed_lines[2]):find(" M ", 1, true) ~= nil, true, "hud keeps the M status at a narrow width")
   end
   local missing_set, missing_count = tour_mod.missing_steps(parsed)
   eq(missing_count, 2, "missing check counts files that do not exist")
@@ -1006,12 +1019,11 @@ local function main()
     local line_range_hl = vim.api.nvim_get_hl(0, { name = "DebriefLineRange", link = false })
     local comment_hl = vim.api.nvim_get_hl(0, { name = "Comment", link = false })
     eq(line_range_hl.fg, comment_hl.fg, "DebriefLineRange takes the Comment foreground")
-    local status_deleted_link = vim.api.nvim_get_hl(0, { name = "DebriefStatusDeleted", link = true })
-    eq(status_deleted_link.link, "Removed", "DebriefStatusDeleted links to Removed by default")
-    local status_moved_link = vim.api.nvim_get_hl(0, { name = "DebriefStatusMoved", link = true })
-    eq(status_moved_link.link, "Changed", "DebriefStatusMoved links to Changed by default")
-    local status_missing_link = vim.api.nvim_get_hl(0, { name = "DebriefStatusMissing", link = true })
-    eq(status_missing_link.link, "DiagnosticWarn", "DebriefStatusMissing links to DiagnosticWarn by default")
+    eq(
+      vim.api.nvim_get_hl(0, { name = "DebriefStatus", link = true }).link,
+      "Comment",
+      "DebriefStatus links to Comment by default (dim like DebriefLineRange)"
+    )
   end
 
   vim.api.nvim_set_hl(0, "Visual", { fg = 0xff0000, bg = 0x646464 })
@@ -1715,8 +1727,8 @@ local function main()
   contains(stale_title, "missing", "HUD title badges missing step files")
   local stale_marked = false
   for _, line in ipairs(stale_hud_lines) do
-    if line:find("2. gone.ts:1", 1, true) then
-      stale_marked = line:sub(1, 1) == "!"
+    if line:find("2. ! gone.ts:1", 1, true) then
+      stale_marked = line:find("! gone.ts", 1, true) ~= nil
     end
   end
   eq(stale_marked, true, "HUD marks the missing step file")
@@ -1799,13 +1811,14 @@ local function main()
             )
           )
         do
-          if mark[4].hl_group == "DebriefStatusMoved" then
-            status_marked = true
+          if mark[4].hl_group == "DebriefStatus" then
+            local loc_line = assert(vim.api.nvim_buf_get_lines(ren_hud_buf, mark[2], mark[2] + 1, false)[1])
+            status_marked = loc_line:sub(mark[3] + 1, mark[4].end_col) == "M"
           end
         end
       end
     end
-    eq(status_marked, true, "HUD paints the M status with DebriefStatusMoved")
+    eq(status_marked, true, "HUD paints the M status with DebriefStatus")
     local status_tour = assert(tour_mod.parse({
       title = "St",
       steps = {
@@ -1815,7 +1828,7 @@ local function main()
     }, stale_dir, stale_dir .. "/status.json"))
     hud.set_tour(status_tour)
     hud.goto_index(1)
-    local painted_groups = {}
+    local painted_icons = {}
     for _, win in ipairs(vim.api.nvim_list_wins()) do
       if vim.api.nvim_win_get_config(win).relative ~= "" then
         local status_hud_buf = vim.api.nvim_win_get_buf(win)
@@ -1831,13 +1844,14 @@ local function main()
           )
         do
           if mark[4].hl_group then
-            painted_groups[mark[4].hl_group] = true
+            local loc_line = assert(vim.api.nvim_buf_get_lines(status_hud_buf, mark[2], mark[2] + 1, false)[1])
+            painted_icons[loc_line:sub(mark[3] + 1, mark[4].end_col)] = mark[4].hl_group
           end
         end
       end
     end
-    eq(painted_groups.DebriefStatusDeleted, true, "HUD paints the D status with DebriefStatusDeleted")
-    eq(painted_groups.DebriefStatusMissing, true, "HUD paints the ! status with DebriefStatusMissing")
+    eq(painted_icons.D, "DebriefStatus", "HUD paints the D status with DebriefStatus")
+    eq(painted_icons["!"], "DebriefStatus", "HUD paints the ! status with DebriefStatus")
   end
   ar._command({ "close" })
   vim.fn.delete(stale_dir, "rf")

@@ -118,7 +118,7 @@ end
 
 ---Display lines for `t` at `width` columns, plus the 1-based row range each
 ---step occupies and the byte spans of the filename, the line range, and
----the status column on each step's location line (0-based starts,
+---the status icon on each step's location line (0-based starts,
 ---exclusive ends, for extmarks).
 ---Padded by one blank row top and bottom and one column left and right
 ---inside the border (the right column is left blank by wrapping `why`
@@ -163,22 +163,21 @@ function M.lines(t, width, missing_steps)
     local range = step.end_line and step.end_line ~= step.line and ("-" .. step.end_line) or ""
     local deleted = step.kind == "deleted"
     local moved = not deleted and (step.kind == "renamed" or step.old_file ~= nil)
-    -- Status column, one char in the pad slot so numbers stay aligned:
-    -- D deleted, ! missing (wins over M: a broken step outranks its
-    -- provenance), M moved/renamed, blank otherwise.
-    local status = " "
-    local status_group
+    -- Status icon just before the filename: D deleted, ! missing (wins
+    -- over M: a broken step outranks its provenance), M moved/renamed;
+    -- no icon otherwise.
+    local status = ""
     if deleted then
       status = "D"
-      status_group = "DebriefStatusDeleted"
     elseif missing_steps and missing_steps[i] then
       status = "!"
-      status_group = "DebriefStatusMissing"
     elseif moved then
       status = "M"
-      status_group = "DebriefStatusMoved"
     end
-    local prefix = status .. string.format("%d. ", i)
+    local status_group = status ~= "" and "DebriefStatus" or nil
+    local icon = status == "" and "" or status .. " "
+    local number = string.format(" %d. ", i)
+    local prefix = number .. icon
     local suffix = string.format(":%d%s", step.line, range)
     local shown_file = step.file
     if step.old_file and not deleted then
@@ -205,7 +204,12 @@ function M.lines(t, width, missing_steps)
       col_start = math.min(#loc, file_end),
       col_end = math.min(#loc, file_end + #suffix),
     }
-    statuses[i] = { row = #lines + 1, col_start = 0, col_end = 1, group = status_group }
+    statuses[i] = {
+      row = #lines + 1,
+      col_start = math.min(#loc, #number),
+      col_end = math.min(#loc, #number + #status),
+      group = status_group,
+    }
     table.insert(lines, loc)
     local first = #lines
     for _, text in ipairs(wrap(step.why, why_width)) do

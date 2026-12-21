@@ -302,8 +302,9 @@ local function paint()
         priority = 110,
       })
     end
-    -- Status icons (D/M/!) keep their own colour on every step too, at
-    -- the same priority as the filename; a blank status has no group.
+    -- Status icons (D/M/!) sit just before the filename, dimmed like
+    -- the line ranges, at the same priority as the filename; a step
+    -- with no icon has no group.
     for _, status in ipairs(statuses) do
       if status.group then
         vim.api.nvim_buf_set_extmark(buf, hud_ns, status.row - 1, status.col_start, {

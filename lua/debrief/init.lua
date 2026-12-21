@@ -375,10 +375,8 @@ end
 ---`DebriefFile` links to `Directory`, so step filenames read apart from the
 ---location line's number, suffix, and why text around them.
 ---`DebriefLineRange` also links to `Comment`, dimming the `:line` suffix
----beside the filename. The status-column icons link to core diff groups
----(`Removed` for deleted, `Changed` for moved — both foreground-only in
----the default colorscheme, unlike the background-heavy `Diff*` groups)
----and `DiagnosticWarn` for a missing file.
+---beside the filename. `DebriefStatus` also links to `Comment`, dimming
+---the status icons beside the filename like the line ranges.
 local function define_highlights()
   local visual = vim.api.nvim_get_hl(0, { name = "Visual", link = false })
   -- Some schemes give Visual only a foreground; fall back to it, else link.
@@ -401,9 +399,7 @@ local function define_highlights()
   vim.api.nvim_set_hl(0, "DebriefWhy", { link = "Comment", default = true })
   vim.api.nvim_set_hl(0, "DebriefFile", { link = "Directory", default = true })
   vim.api.nvim_set_hl(0, "DebriefLineRange", { link = "Comment", default = true })
-  vim.api.nvim_set_hl(0, "DebriefStatusDeleted", { link = "Removed", default = true })
-  vim.api.nvim_set_hl(0, "DebriefStatusMoved", { link = "Changed", default = true })
-  vim.api.nvim_set_hl(0, "DebriefStatusMissing", { link = "DiagnosticWarn", default = true })
+  vim.api.nvim_set_hl(0, "DebriefStatus", { link = "Comment", default = true })
 end
 
 ---Attach debrief to a walkthrough loop: the agent writes a JSON tour of
