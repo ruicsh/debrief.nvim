@@ -18,6 +18,9 @@ commands yourself. The HUD gets buffer-local keys (see
 
     {
       "ruicsh/debrief.nvim",
+      dependencies = {
+        { "nvim-tree/nvim-web-devicons", optional = true },
+      },
       keys = {
         { "<localleader>t", "<cmd>Debrief toggle<cr>", desc = "Toggle" },
         { "<localleader>T", "<cmd>Debrief request<cr>", desc = "Request" },
@@ -28,6 +31,11 @@ commands yourself. The HUD gets buffer-local keys (see
       },
       opts = {},
     }
+
+The `nvim-web-devicons` dependency is optional: with it installed by
+any spec, HUD location lines show its file icon before each filename;
+without it, debrief works as before (see `hud.devicons` under
+|debrief-options|).
 
 USAGE                                             *debrief-usage*
 
@@ -84,6 +92,8 @@ OPTIONS                                       *debrief-options*
         width = 0.42,           -- fraction of the editor width
         border = "rounded",     -- any border nvim_open_win accepts
                                 -- (string or table)
+        devicons = true,        -- show nvim-web-devicons file icons before
+                                -- HUD filenames when installed; false hides
       },
       agent = {                 -- direct agent CLI for :Debrief request,
                                 -- spawned headless in a fresh session
@@ -279,6 +289,8 @@ Group               Where                  Default
                     (`:10-20`) in HUD
 `DebriefStatus`     Status icons (D/M/!)   Links to `Comment`
                     in HUD
+`DevIcon*`          File icons in HUD      Defined by nvim-web-devicons
+                    (nvim-web-devicons)    (absent when disabled/missing)
 `DebriefWhy`        Current step's `why`,  Links to `Comment`
                     shown inline in the
                     code
@@ -293,13 +305,15 @@ restyle that row and the cursor follows):
 
 REQUIREMENTS                                *debrief-requirements*
 
-Neovim >= 0.12. git is optional: without it, the default store keys
-off the current directory and relative explicit paths resolve
-against it. For `:Debrief request`, one
-agent CLI is enough (`opencode`, `claude`, `codex`, `copilot`,
-`gemini`, or `pi`, run headless), or a custom `request.sink`; with
-no sink, no `agent.tool` set, and no supported CLI installed, the
-prompt goes to the clipboard instead.
+Neovim >= 0.12. nvim-web-devicons is optional: when installed, HUD
+location lines show its file icon before each filename in its own
+`DevIcon*` colours (`hud.devicons = false` hides them). git is
+optional: without it, the default store keys off the current
+directory and relative explicit paths resolve against it. For
+`:Debrief request`, one agent CLI is enough (`opencode`, `claude`,
+`codex`, `copilot`, `gemini`, or `pi`, run headless), or a custom
+`request.sink`; with no sink, no `agent.tool` set, and no supported
+CLI installed, the prompt goes to the clipboard instead.
 
 LUA API                                          *debrief-api*
 
@@ -326,7 +340,8 @@ end_line?, kind?, old_file? }`.
 HEALTH                                      *debrief-health*
 
 `:checkhealth debrief` reports the Neovim version (error below
-0.12), git availability (warning if missing), and where
+0.12), git availability (warning if missing), whether
+nvim-web-devicons is installed (info if missing), and where
 `:Debrief request` delivers: sink, agent CLI, or clipboard (a
 configured CLI missing from PATH warns by name; a resolved CLI
 is named with its permission scope).

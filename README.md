@@ -2,7 +2,7 @@
 
 An agent-written debrief of a coding round, shown in a floating HUD: ordered `file:line` waypoints (entry point → core logic → supporting → tests), each with a one-sentence `why`. Walk them with `]t` / `[t`; each step's lines stay highlighted in the code.
 
-![Requesting and walking a debrief of the retries round (keys shown on screen): the HUD waits for the agent, then opens on the entry point, steps through the endpoints and the retry loop, cycles the annexed retry tests with `]f`, drops into the highlighted code, and wraps from the last step back to the first](assets/demo.gif)
+![Requesting and walking a debrief of the retries round (keys shown on screen): the HUD waits for the agent, then opens on the entry point, steps through the endpoints and the retry loop, cycles the annexed retry tests with `](assets/demo.gif)
 
 ## Install
 
@@ -18,10 +18,13 @@ An agent-written debrief of a coding round, shown in a floating HUD: ordered `fi
     { "[f", "<cmd>Debrief also-prev<cr>", desc = "Previous also location" },
   },
   opts = {},
+  dependencies = {
+    { "nvim-tree/nvim-web-devicons", optional = true }, -- optional: file icons in the HUD
+  },
 }
 ```
 
-No global keymaps are installed; add your own via `keys` as above. The HUD gets buffer-local keys (see Commands).
+No global keymaps are installed; add your own via `keys` as above. The HUD gets buffer-local keys (see Commands). The `nvim-web-devicons` dependency is optional: with it installed by any spec, HUD location lines show its file icon before each filename; without it, debrief works as before (see `hud.devicons` under Options).
 
 ## Usage
 
@@ -47,6 +50,7 @@ opts = {
     position = "top_right", -- corner: top_right | top_left | bottom_right | bottom_left
     width = 0.42,           -- fraction of the editor width
     border = "rounded",     -- any border nvim_open_win accepts (string or table)
+    devicons = true,        -- show nvim-web-devicons file icons before HUD filenames when installed; false hides them
   },
   agent = { -- direct agent CLI for :Debrief request, spawned headless in a fresh session
     tool = nil,  -- "opencode"|"claude"|"codex"|"copilot"|"gemini"|"pi"; nil = first installed
@@ -64,45 +68,45 @@ opts = {
 
 `:Debrief request` spawns one of these CLIs headless in a fresh session. With `agent.tool` unset, the first installed wins, in table order; pin one by setting `agent.tool`. The scope column is the permission grant the adapter runs with, as also named in the pending HUD and `:checkhealth`.
 
-| Agent       | `agent.tool` | Permission scope                                     |
-| ----------- | ------------ | ---------------------------------------------------- |
-| OpenCode    | `"opencode"` | `--auto`                                             |
-| Claude Code | `"claude"`   | `tools: git, Read, Write, Edit`                      |
-| Codex       | `"codex"`    | `sandbox workspace-write`                            |
-| Copilot     | `"copilot"`  | `--allow-all-tools`                                  |
-| Gemini CLI  | `"gemini"`   | `--approval-mode=yolo`                               |
-| Pi          | `"pi"`       | `tools: read, bash, edit, write (no sandbox)`        |
+| Agent       | `agent.tool` | Permission scope                              |
+| ----------- | ------------ | --------------------------------------------- |
+| OpenCode    | `"opencode"` | `--auto`                                      |
+| Claude Code | `"claude"`   | `tools: git, Read, Write, Edit`               |
+| Codex       | `"codex"`    | `sandbox workspace-write`                     |
+| Copilot     | `"copilot"`  | `--allow-all-tools`                           |
+| Gemini CLI  | `"gemini"`   | `--approval-mode=yolo`                        |
+| Pi          | `"pi"`       | `tools: read, bash, edit, write (no sandbox)` |
 
 ## Commands
 
-| Command                   | Action                                                                                                                                                                                                                                                                                       |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `:Debrief [open]`         | Open HUD at the current step and focus it; if no debrief is loaded, loads the configured path first (step 1, focus stays in the code)                                                                                                                                                        |
-| `:Debrief toggle`         | Toggle HUD (keeps debrief/step/watch); loads if none in hand; cancels a pending request                                                                                                                                                                                                      |
-| `:Debrief load [path]`    | Load a debrief, jump to step 1, start watching (explicit path resolves from the current directory, `~` expanded; the default is the configured path, else this branch's store file, falling back to a legacy `.debrief.json` at the git root)                                                |
-| `:Debrief next` / `prev`  | Next / previous step (wraps); a count prefix or `:Debrief next 3` walks that many steps; with no debrief loaded, warns and does nothing                                                                                                                                                      |
-| `:Debrief also-next` / `also-prev` | Next / previous `also` annex location within the current step (wraps inside the step, skipping missing/deleted; a count cycles that many); step walks never enter the annex |
-| `:Debrief first` / `last` | First / last step; with no debrief loaded, warns and does nothing                                                                                                                                                                                                                            |
-| `:Debrief request [base]` | Ask the agent for a debrief diffed against `base` (default: configured `request.base`, else upstream); watch once delivered (HUD spinner names agent + scope, then opens on arrival). Toggle/close while in flight cancels it — killing a direct agent CLI outright; a late reply is ignored |
-| `:Debrief prompt [base]`  | Copy the debrief prompt to the clipboard (in a git repo, includes capped changed-file lists with renames paired: worktree status, plus the `--name-status` diff vs `base` when one resolves)                                                                                                  |
-| `:Debrief path`           | Show the loaded (or configured) debrief path                                                                                                                                                                                                                                                 |
-| `:Debrief close`          | Hide HUD, forget debrief, stop watching                                                                                                                                                                                                                                                      |
+| Command                            | Action                                                                                                                                                                                                                                                                                       |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `:Debrief [open]`                  | Open HUD at the current step and focus it; if no debrief is loaded, loads the configured path first (step 1, focus stays in the code)                                                                                                                                                        |
+| `:Debrief toggle`                  | Toggle HUD (keeps debrief/step/watch); loads if none in hand; cancels a pending request                                                                                                                                                                                                      |
+| `:Debrief load [path]`             | Load a debrief, jump to step 1, start watching (explicit path resolves from the current directory, `~` expanded; the default is the configured path, else this branch's store file, falling back to a legacy `.debrief.json` at the git root)                                                |
+| `:Debrief next` / `prev`           | Next / previous step (wraps); a count prefix or `:Debrief next 3` walks that many steps; with no debrief loaded, warns and does nothing                                                                                                                                                      |
+| `:Debrief also-next` / `also-prev` | Next / previous `also` annex location within the current step (wraps inside the step, skipping missing/deleted; a count cycles that many); step walks never enter the annex                                                                                                                  |
+| `:Debrief first` / `last`          | First / last step; with no debrief loaded, warns and does nothing                                                                                                                                                                                                                            |
+| `:Debrief request [base]`          | Ask the agent for a debrief diffed against `base` (default: configured `request.base`, else upstream); watch once delivered (HUD spinner names agent + scope, then opens on arrival). Toggle/close while in flight cancels it — killing a direct agent CLI outright; a late reply is ignored |
+| `:Debrief prompt [base]`           | Copy the debrief prompt to the clipboard (in a git repo, includes capped changed-file lists with renames paired: worktree status, plus the `--name-status` diff vs `base` when one resolves)                                                                                                 |
+| `:Debrief path`                    | Show the loaded (or configured) debrief path                                                                                                                                                                                                                                                 |
+| `:Debrief close`                   | Hide HUD, forget debrief, stop watching                                                                                                                                                                                                                                                      |
 
 Unknown subcommands warn and list the valid ones. Subcommand names complete; after `load`, paths complete as files.
 
 ### HUD keys (buffer-local, while the HUD holds focus):
 
-| Key           | Action                                                        |
-| ------------- | ------------------------------------------------------------- |
-| `]t` / `j`    | Next step (a count, e.g. `3]t`, walks that many steps)        |
-| `[t` / `k`    | Previous step (a count walks that many steps)                 |
-| `]f` / `[f`   | Next / previous `also` annex location in current step (a count cycles that many) |
-| `gg`          | First step                                                    |
-| `G`           | Last step                                                     |
-| `<CR>`        | Jump into the code and hide the HUD (block stays highlighted) |
-| `q` / `<Esc>` | Hide the HUD (debrief and step stay loaded, highlight clears) |
-| Click a step or annex row | Jump to it (annex row lands on that entry)              |
-| `y`           | Yank current location's `file:line` to the clipboard          |
+| Key                       | Action                                                                           |
+| ------------------------- | -------------------------------------------------------------------------------- |
+| `]t` / `j`                | Next step (a count, e.g. `3]t`, walks that many steps)                           |
+| `[t` / `k`                | Previous step (a count walks that many steps)                                    |
+| `]f` / `[f`               | Next / previous `also` annex location in current step (a count cycles that many) |
+| `gg`                      | First step                                                                       |
+| `G`                       | Last step                                                                        |
+| `<CR>`                    | Jump into the code and hide the HUD (block stays highlighted)                    |
+| `q` / `<Esc>`             | Hide the HUD (debrief and step stay loaded, highlight clears)                    |
+| Click a step or annex row | Jump to it (annex row lands on that entry)                                       |
+| `y`                       | Yank current location's `file:line` to the clipboard                             |
 
 ## Debrief format
 
@@ -149,7 +153,8 @@ Unknown subcommands warn and list the valid ones. Subcommand names complete; aft
 | `DebriefFile`      | Step filenames in the HUD                      | Links to `Directory`                                                                                |
 | `DebriefAlsoFile`  | Annex (`also`) filenames in the HUD            | Links to `Comment` (dimmed behind the main file)                                                    |
 | `DebriefLineRange` | Step line ranges in the HUD (`:10-20`)         | Links to `Comment`                                                                                  |
-| `DebriefStatus`    | Status icons in HUD (`D`/`M`/`!`)              | Links to `Comment` (dim, like `DebriefLineRange`)                                                    |
+| `DebriefStatus`    | Status icons in HUD (`D`/`M`/`!`)              | Links to `Comment` (dim, like `DebriefLineRange`)                                                   |
+| `DevIcon*`         | File icons in HUD (from nvim-web-devicons)     | Defined by nvim-web-devicons; absent when `hud.devicons = false` or the plugin is not installed     |
 | `DebriefWhy`       | Current step's `why`, shown inline in the code | Links to `Comment`                                                                                  |
 
 The other groups are set with `default = true` and re-derived on `:colorscheme`, so your own definitions win (set yours before `setup()`); `DebriefHudCursor` is derived from `DebriefCurrent` instead (re-derived whenever the HUD takes focus, so restyle that row and the cursor follows):
@@ -161,6 +166,7 @@ vim.api.nvim_set_hl(0, "DebriefTitle", { link = "String" })
 ## Requirements
 
 - Neovim >= 0.12
+- [nvim-web-devicons](https://github.com/nvim-tree/nvim-web-devicons) (optional; when installed, HUD location lines show its file icon before each filename in its own `DevIcon*` colours — set `hud.devicons = false` to hide)
 - git (optional; without it, the default store keys off the current directory and relative explicit paths resolve against it)
 - For `:Debrief request`: `opencode`, `claude`, `codex`, `copilot`, `gemini`, or `pi` on PATH, or a custom `request.sink`. With no sink, no `agent.tool` set, and no supported CLI installed, the prompt is copied to the clipboard instead.
 
@@ -184,7 +190,7 @@ A debrief is `{ title, summary?, steps, path, root, timestamp?, repo, branch?, h
 
 ## Health, tests, license
 
-`:checkhealth debrief` reports the Neovim version (error below 0.12), git availability (warning if missing), and where `:Debrief request` delivers: a custom `request.sink`, the resolved agent CLI named with its permission scope, or the clipboard (a configured CLI missing from PATH warns by name).
+`:checkhealth debrief` reports the Neovim version (error below 0.12), git availability (warning if missing), whether nvim-web-devicons is installed (info if missing), and where `:Debrief request` delivers: a custom `request.sink`, the resolved agent CLI named with its permission scope, or the clipboard (a configured CLI missing from PATH warns by name).
 
 ```bash
 just test   # headless specs
