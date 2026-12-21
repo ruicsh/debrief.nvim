@@ -453,7 +453,7 @@ local function main()
   eq(hud._step_ref(assert(parsed.steps[1])), "src/api.ts:10", "step ref is file:line")
 
   do
-    -- hud lines: also entries render as indented annex rows inside the
+    -- hud lines: also entries render as dash annex rows inside the
     -- step range, with their own spans and missing status.
     local annex_tour = assert(tour_mod.parse({
       steps = {
@@ -471,8 +471,8 @@ local function main()
     }, root, "/t.json"))
     local annex_lines, annex_ranges, _, _, _, annex_rows = hud._lines(annex_tour, 60, nil, { [1] = { [2] = true } })
     eq(annex_lines[2], " 1. src/main.ts:10-12", "hud annex main location line")
-    eq(annex_lines[4], "    test/main.test.ts:2-3", "hud annex first row indented under the why")
-    eq(annex_lines[5], "    ! docs/main.md:1", "hud annex missing row carries the ! status")
+    eq(annex_lines[4], "    - test/main.test.ts:2-3", "hud annex first row is a dash item under the why")
+    eq(annex_lines[5], "    - ! docs/main.md:1", "hud annex missing row carries the ! status")
     eq(assert(annex_ranges[1]).first, 2, "hud annex step range starts at the main line")
     eq(assert(annex_ranges[1]).last, 5, "hud annex step range covers the annex rows")
     eq(hud._step_at_row(4, annex_ranges), 1, "step lookup hits an annex row")
@@ -480,10 +480,11 @@ local function main()
     eq(annex_row1.step, 1, "hud annex row names its step")
     eq(annex_row1.sub, 1, "hud annex row names its subindex")
     eq(annex_row1.row, 4, "hud annex row names its display row")
-    eq(annex_row1.file_col_start, 4, "hud annex file span starts after the indent")
+    eq(annex_row1.file_col_start, 6, "hud annex file span starts after the dash indent")
     local annex_row2 = assert(annex_rows[2])
     eq(annex_row2.status_group, "DebriefStatus", "hud annex missing row paints its status")
-    eq(annex_row2.file_col_start, 6, "hud annex file span starts after indent and status")
+    eq(annex_row2.status_col_start, 6, "hud annex status span starts after the dash")
+    eq(annex_row2.file_col_start, 8, "hud annex file span starts after dash indent and status")
   end
 
   do
@@ -542,10 +543,15 @@ local function main()
         { file = "plain.txt", line = 1, why = "No icon." },
       },
     }, root, "/t.json"))
-    local icon_lines, _, icon_files, _, icon_statuses, icon_also, icon_spans =
-      hud._lines(icon_tour, 60, { [1] = true }, nil, fake_icon_for)
+    local icon_lines, _, icon_files, _, icon_statuses, icon_also, icon_spans = hud._lines(
+      icon_tour,
+      60,
+      { [1] = true },
+      { [1] = { [1] = true } },
+      fake_icon_for
+    )
     eq(icon_lines[2], " 1. ! T src/api.ts:10", "hud icon sits after the status, before the filename")
-    eq(icon_lines[4], "    m docs/api.md:1", "hud annex row carries its file icon")
+    eq(icon_lines[4], "    - ! m docs/api.md:1", "hud annex row carries its status and file icon")
     local main_icon = assert(icon_spans[1])
     eq(
       assert(icon_lines[main_icon.row]):sub(main_icon.col_start + 1, main_icon.col_end),
@@ -572,6 +578,15 @@ local function main()
       "render spans the annex file icon"
     )
     eq(annex_icon.icon_group, "DevIconMd", "render names the annex file icon group")
+    eq(annex_icon.status_group, "DebriefStatus", "render names the annex status beside its icon")
+    eq(annex_icon.status_col_start, 6, "render annex status span starts after the dash")
+    eq(
+      icon_lines[annex_icon.row]:sub(annex_icon.status_col_start + 1, annex_icon.status_col_end),
+      "!",
+      "render spans the annex status beside its icon"
+    )
+    eq(annex_icon.icon_col_start, 8, "render annex icon span starts after dash and status")
+    eq(annex_icon.file_col_start, 10, "render annex file span starts after dash, status, and icon")
     local renamed_icon_line = false
     for _, line in ipairs(icon_lines) do
       if line:find(" 2. M N old.lua -> new.py:2", 1, true) then
@@ -2241,7 +2256,7 @@ local function main()
     end
     eq(painted_icon_groups.T, "DevIconTs", "HUD paints file icons with the devicon group")
     eq(vim.tbl_contains(hud_lines_now(), " 1. T a.ts:1"), true, "HUD main location line carries the file icon")
-    eq(vim.tbl_contains(hud_lines_now(), "    T b.ts:1"), true, "HUD annex location line carries the file icon")
+    eq(vim.tbl_contains(hud_lines_now(), "    - T b.ts:1"), true, "HUD annex location line carries the file icon")
     require("debrief").setup({ hud = { devicons = false } })
     hud.goto_index(1)
     eq(vim.tbl_contains(hud_lines_now(), " 1. a.ts:1"), true, "hud.devicons=false drops the file icons on repaint")

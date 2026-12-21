@@ -159,7 +159,7 @@ local function location_line(prefix, shown_file, suffix, width)
 end
 
 ---Location-line prefix assembly shared by main and annex rows: `head`
----(step number or annex indent) + status text + file icon (when
+---(step number or annex dash bullet) + status text + file icon (when
 ---`icon_for` supplies one). Returns the prefix plus the bare status
 ---text and glyph so callers can span each piece.
 ---@param head string
@@ -185,12 +185,12 @@ end
 ---step occupies and the byte spans of the filename, the line range, and
 ---the status icon on each step's location line (0-based starts,
 ---exclusive ends, for extmarks). Each step's `also` annex entries render
----as indented location rows under its why, inside the step's range; their
----rows and spans come back as the sixth return. `icon_for`, when given,
----maps a location's `file` to a glyph + highlight group (nvim-web-devicons
----in the HUD; absent in tests): the glyph joins the prefix after the
----status icon, and its span is the seventh return (`icons`, parallel to
----`files`).
+---as dash-bulleted location rows under its why, inside the step's range;
+---their rows and spans come back as the sixth return. `icon_for`, when
+---given, maps a location's `file` to a glyph + highlight group
+---(nvim-web-devicons in the HUD; absent in tests): the glyph joins the
+---prefix after the status icon, and its span is the seventh return
+---(`icons`, parallel to `files`).
 ---Padded by one blank row top and bottom and one column left and right
 ---inside the border (the right column is left blank by wrapping `why`
 ---narrower, not by trailing spaces). Pure, so tests assert the layout
@@ -277,15 +277,16 @@ function M.lines(t, width, missing_steps, missing_also, icon_for)
     for _, text in ipairs(wrap(step.why, why_width)) do
       table.insert(lines, "    " .. text)
     end
-    -- Annex rows under the why, indented to match it; each is a full
-    -- location line with its own spans and status, inside this step's
-    -- range so clicks and the current block cover the group.
+    -- Annex rows under the why as dash list items aligned with it; each
+    -- is a full location line with its own spans and status, inside this
+    -- step's range so clicks and the current block cover the group.
     for sub, entry in ipairs(step.also or {}) do
       local entry_range = entry.end_line and entry.end_line ~= entry.line and ("-" .. entry.end_line) or ""
       local entry_missing = missing_also ~= nil and missing_also[i] ~= nil and missing_also[i][sub] == true
       local entry_status = status_of(entry, entry_missing)
+      local entry_head = "    - "
       local entry_prefix, entry_devicon, entry_devicon_group, entry_status_text =
-        location_prefix("    ", entry_status, entry.file, icon_for)
+        location_prefix(entry_head, entry_status, entry.file, icon_for)
       local entry_suffix = string.format(":%d%s", entry.line, entry_range)
       local entry_shown = entry.file
       if entry.old_file and entry.kind ~= "deleted" then
@@ -303,11 +304,11 @@ function M.lines(t, width, missing_steps, missing_also, icon_for)
         file_col_end = math.min(#entry_loc, entry_file_end),
         range_col_start = math.min(#entry_loc, entry_file_end),
         range_col_end = math.min(#entry_loc, entry_file_end + #entry_suffix),
-        status_col_start = math.min(#entry_loc, 4),
-        status_col_end = math.min(#entry_loc, 4 + #entry_status),
+        status_col_start = math.min(#entry_loc, #entry_head),
+        status_col_end = math.min(#entry_loc, #entry_head + #entry_status),
         status_group = entry_status ~= "" and "DebriefStatus" or nil,
-        icon_col_start = math.min(#entry_loc, 4 + #entry_status_text),
-        icon_col_end = math.min(#entry_loc, 4 + #entry_status_text + #entry_devicon),
+        icon_col_start = math.min(#entry_loc, #entry_head + #entry_status_text),
+        icon_col_end = math.min(#entry_loc, #entry_head + #entry_status_text + #entry_devicon),
         icon_group = entry_devicon ~= "" and entry_devicon_group or nil,
       })
     end
