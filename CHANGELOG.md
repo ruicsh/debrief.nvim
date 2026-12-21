@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.1](https://github.com/ruicsh/debrief.nvim/compare/v1.4.0...v1.4.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **debrief:** annotate HUD spans as integer for EmmyLua check ([cc924d6](https://github.com/ruicsh/debrief.nvim/commit/cc924d6808795e470a997aa745c70b68ae0386ee))
+
 ## [1.4.0](https://github.com/ruicsh/debrief.nvim/compare/v1.3.0...v1.4.0) (2026-12-21)
 
 
