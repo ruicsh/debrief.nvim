@@ -129,9 +129,9 @@ end
 ---@param missing_steps? table<number, boolean> step indices whose files are gone
 ---@return string[] lines
 ---@return { first: number, last: number }[] ranges
----@return { row: number, col_start: number, col_end: number }[] files
----@return { row: number, col_start: number, col_end: number }[] line_ranges
----@return { row: number, col_start: number, col_end: number, group: string|nil }[] statuses
+---@return { row: integer, col_start: integer, col_end: integer }[] files
+---@return { row: integer, col_start: integer, col_end: integer }[] line_ranges
+---@return { row: integer, col_start: integer, col_end: integer, group: string|nil }[] statuses
 function M.lines(t, width, missing_steps)
   local lines, ranges, files, line_ranges, statuses = { "" }, {}, {}, {}, {}
   -- The summary heads the tour, capped at three lines so a verbose agent

@@ -253,11 +253,11 @@ local function paint()
   local width = vim.api.nvim_win_get_width(win)
   local lines
   local cur
-  ---@type { row: number, col_start: number, col_end: number }[]
+  ---@type { row: integer, col_start: integer, col_end: integer }[]
   local files = {}
-  ---@type { row: number, col_start: number, col_end: number }[]
+  ---@type { row: integer, col_start: integer, col_end: integer }[]
   local line_ranges = {}
-  ---@type { row: number, col_start: number, col_end: number, group: string|nil }[]
+  ---@type { row: integer, col_start: integer, col_end: integer, group: string|nil }[]
   local statuses = {}
   if tour and not pending then
     local ranges

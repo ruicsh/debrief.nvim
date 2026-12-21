@@ -143,7 +143,7 @@ local function main()
   eq(first_file.row, first_range.first, "hud filename span sits on the location row")
   do
     -- select: a fourth destructure local would breach the 200-local limit.
-    local first_line_range = assert(assert(select(4, hud._lines(parsed, 40)))[1])
+    local first_line_range = assert(select(4, hud._lines(parsed, 40))[1])
     eq(
       assert(lines[first_line_range.row]):sub(first_line_range.col_start + 1, first_line_range.col_end),
       ":10-20",
@@ -167,7 +167,7 @@ local function main()
     "hud filename span covers the truncated filename, not the line suffix"
   )
   do
-    local long_line_range = assert(assert(select(4, hud._lines(long_tour, 20)))[1])
+    local long_line_range = assert(select(4, hud._lines(long_tour, 20))[1])
     eq(
       long_loc:sub(long_line_range.col_start + 1, long_line_range.col_end),
       ":12",
@@ -340,7 +340,7 @@ local function main()
     )
     local arrow_file = assert(renamed_files[1])
     eq(
-      assert(renamed_lines[arrow_file.row]):sub(math.floor(arrow_file.col_start) + 1, math.floor(arrow_file.col_end)),
+      assert(renamed_lines[arrow_file.row]):sub(arrow_file.col_start + 1, arrow_file.col_end),
       "old.lua -> new.lua",
       "hud filename span covers the whole old -> new display"
     )
