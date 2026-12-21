@@ -251,9 +251,13 @@ local function paint()
   local width = vim.api.nvim_win_get_width(win)
   local lines
   local cur
+  ---@type { row: number, col_start: number, col_end: number }[]
+  local files = {}
+  ---@type { row: number, col_start: number, col_end: number }[]
+  local line_ranges = {}
   if tour and not pending then
     local ranges
-    lines, ranges = render.lines(tour, width, missing)
+    lines, ranges, files, line_ranges = render.lines(tour, width, missing)
     last_ranges = ranges
     cur = ranges[index]
   else
@@ -280,6 +284,29 @@ local function paint()
           end_col = 0,
           hl_group = "DebriefVisited",
           priority = 90,
+        })
+      end
+    end
+    -- Filenames keep their own colour on every step, current and visited
+    -- alike: the highest priority lets the fg-only group win the filename
+    -- span while the row highlights above keep painting the background.
+    for _, file in ipairs(files) do
+      vim.api.nvim_buf_set_extmark(buf, hud_ns, file.row - 1, file.col_start, {
+        end_row = file.row - 1,
+        end_col = file.col_end,
+        hl_group = "DebriefFile",
+        priority = 110,
+      })
+    end
+    -- Line ranges sit dimmed beside the filename on every step, whatever
+    -- the row highlight does; skip a span the tail truncation erased.
+    for _, line_range in ipairs(line_ranges) do
+      if line_range.col_end > line_range.col_start then
+        vim.api.nvim_buf_set_extmark(buf, hud_ns, line_range.row - 1, line_range.col_start, {
+          end_row = line_range.row - 1,
+          end_col = line_range.col_end,
+          hl_group = "DebriefLineRange",
+          priority = 110,
         })
       end
     end

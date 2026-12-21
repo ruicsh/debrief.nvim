@@ -120,7 +120,7 @@ local function main()
 
   -- hud lines: 1-row/1-col padding, location first, why wrapped and
   -- indented, ranges per step (offset by the top padding row).
-  local lines, ranges = hud._lines(parsed, 40)
+  local lines, ranges, files = hud._lines(parsed, 40)
   eq(lines[1], "", "hud top padding row")
   eq(lines[2], "  Session handling moved", "hud renders the summary under the top padding")
   eq(lines[3], "", "hud separates the summary from the steps")
@@ -133,15 +133,47 @@ local function main()
   local second_range = assert(ranges[2])
   eq(first_range.first, 4, "hud first step starts after summary and separator")
   eq(second_range.first > first_range.last, true, "hud second step follows the first")
+  -- filename spans: byte offsets into the location line, filename only.
+  local first_file = assert(files[1])
+  eq(
+    assert(lines[first_file.row]):sub(first_file.col_start + 1, first_file.col_end),
+    "src/api.ts",
+    "hud filename span covers the first step file"
+  )
+  eq(first_file.row, first_range.first, "hud filename span sits on the location row")
+  do
+    -- select: a fourth destructure local would breach the 200-local limit.
+    local first_line_range = assert(assert(select(4, hud._lines(parsed, 40)))[1])
+    eq(
+      assert(lines[first_line_range.row]):sub(first_line_range.col_start + 1, first_line_range.col_end),
+      ":10-20",
+      "hud line range span covers the first step range"
+    )
+    eq(first_line_range.col_start, first_file.col_end, "hud line range starts where the filename ends")
+  end
 
   -- hud lines: a location longer than the width truncates instead of wrapping.
   local long_tour = assert(tour_mod.parse({
     steps = { { file = "very/long/path/to/some/file.lua", line = 12, why = "Why." } },
   }, "/repo", "/repo/.debrief.json"))
-  local long_lines = hud._lines(long_tour, 20)
+  local long_lines, _, long_files = hud._lines(long_tour, 20)
   local long_loc = assert(long_lines[2])
   eq(#long_loc <= 20, true, "hud long location truncated to width")
   contains(long_loc, "...", "hud long location ends with ellipsis")
+  local long_file = assert(long_files[1])
+  eq(
+    long_loc:sub(long_file.col_start + 1, long_file.col_end),
+    "ve...file.lua",
+    "hud filename span covers the truncated filename, not the line suffix"
+  )
+  do
+    local long_line_range = assert(assert(select(4, hud._lines(long_tour, 20)))[1])
+    eq(
+      long_loc:sub(long_line_range.col_start + 1, long_line_range.col_end),
+      ":12",
+      "hud line range span covers the suffix after a truncated filename"
+    )
+  end
 
   -- hud lines: a tour without a summary starts straight at step 1, and a
   -- long summary is capped instead of pushing every step off the HUD.
@@ -749,6 +781,18 @@ local function main()
   eq(visited_link.link, "Comment", "DebriefVisited links to Comment by default")
   local why_link = vim.api.nvim_get_hl(0, { name = "DebriefWhy", link = true })
   eq(why_link.link, "Comment", "DebriefWhy links to Comment by default")
+  local file_link = vim.api.nvim_get_hl(0, { name = "DebriefFile", link = true })
+  eq(file_link.link, "Directory", "DebriefFile links to Directory by default")
+  local file_hl = vim.api.nvim_get_hl(0, { name = "DebriefFile", link = false })
+  local directory_hl = vim.api.nvim_get_hl(0, { name = "Directory", link = false })
+  eq(file_hl.fg, directory_hl.fg, "DebriefFile takes the Directory foreground")
+  do
+    local line_range_link = vim.api.nvim_get_hl(0, { name = "DebriefLineRange", link = true })
+    eq(line_range_link.link, "Comment", "DebriefLineRange links to Comment by default")
+    local line_range_hl = vim.api.nvim_get_hl(0, { name = "DebriefLineRange", link = false })
+    local comment_hl = vim.api.nvim_get_hl(0, { name = "Comment", link = false })
+    eq(line_range_hl.fg, comment_hl.fg, "DebriefLineRange takes the Comment foreground")
+  end
 
   vim.api.nvim_set_hl(0, "Visual", { fg = 0xff0000, bg = 0x646464 })
   vim.cmd("highlight clear DebriefLine")
@@ -1172,6 +1216,30 @@ local function main()
     end
   end
   eq(visited_dimmed, true, "HUD dims visited steps other than the current one")
+  local file_marked = false
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(assert(walked_buf), hud_ns_id, 0, -1, { details = true })) do
+    if mark[4].hl_group == "DebriefFile" then
+      local marked_line = assert(vim.api.nvim_buf_get_lines(assert(walked_buf), mark[2], mark[2] + 1, false)[1])
+      local marked_text = marked_line:sub(mark[3] + 1, mark[4].end_col)
+      if marked_text == "a.ts" or marked_text == "b.ts" then
+        file_marked = true
+      end
+    end
+  end
+  eq(file_marked, true, "HUD colours step filenames with DebriefFile")
+  do
+    local range_marked = false
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(assert(walked_buf), hud_ns_id, 0, -1, { details = true })) do
+      if mark[4].hl_group == "DebriefLineRange" then
+        local marked_line = assert(vim.api.nvim_buf_get_lines(assert(walked_buf), mark[2], mark[2] + 1, false)[1])
+        local marked_text = marked_line:sub(mark[3] + 1, mark[4].end_col)
+        if marked_text:match("^:%d") then
+          range_marked = true
+        end
+      end
+    end
+    eq(range_marked, true, "HUD dims step line ranges with DebriefLineRange")
+  end
   vim.api.nvim_feedkeys("2]t", "mx", false)
   eq(ar.current(), 1, "count prefix wraps the full two-step tour back to step 1")
   if vim.fn.has("win32") == 0 then

@@ -117,17 +117,21 @@ function M.spinner_glyph(frame)
 end
 
 ---Display lines for `t` at `width` columns, plus the 1-based row range each
----step occupies. Padded by one blank row top and bottom and one column
----left and right inside the border (the right column is left blank by
----wrapping `why` narrower, not by trailing spaces). Pure, so tests assert
----the layout without a window.
+---step occupies and the byte spans of the filename and the line range on
+---each step's location line (0-based starts, exclusive ends, for extmarks).
+---Padded by one blank row top and bottom and one column left and right
+---inside the border (the right column is left blank by wrapping `why`
+---narrower, not by trailing spaces). Pure, so tests assert the layout
+---without a window.
 ---@param t DebriefTour
 ---@param width number
 ---@param missing_steps? table<number, boolean> step indices whose files are gone
 ---@return string[] lines
 ---@return { first: number, last: number }[] ranges
+---@return { row: number, col_start: number, col_end: number }[] files
+---@return { row: number, col_start: number, col_end: number }[] line_ranges
 function M.lines(t, width, missing_steps)
-  local lines, ranges = { "" }, {}
+  local lines, ranges, files, line_ranges = { "" }, {}, {}, {}
   -- The summary heads the tour, capped at three lines so a verbose agent
   -- cannot push the steps below the HUD's height cap.
   if t.summary and t.summary:match("%S") then
@@ -166,16 +170,28 @@ function M.lines(t, width, missing_steps)
     -- after the location fits: clamp the location, never the tag.
     local tag = deleted and " [deleted]" or ""
     local tag_width = vim.fn.strdisplaywidth(tag)
-    local loc = prefix .. step.file .. suffix
+    local shown_file = step.file
+    local loc = prefix .. shown_file .. suffix
     if vim.fn.strdisplaywidth(loc) + tag_width > width then
       local budget = math.floor(width) - tag_width - vim.fn.strdisplaywidth(prefix) - vim.fn.strdisplaywidth(suffix)
-      loc = prefix .. middle_truncate(step.file, budget) .. suffix
+      shown_file = middle_truncate(step.file, budget)
+      loc = prefix .. shown_file .. suffix
       -- A tiny budget makes middle_truncate emit at least "x...", which
       -- can still overflow; the tail clamp is the final bound.
       if vim.fn.strdisplaywidth(loc) + tag_width > width then
         loc = truncate(loc, math.floor(width) - tag_width)
       end
     end
+    -- Byte spans of the shown filename and its line range: `#prefix` and
+    -- `#prefix + #shown_file` into the line, clamped to the line when the
+    -- tail truncation above cut into the suffix.
+    local file_end = #prefix + #shown_file
+    files[i] = { row = #lines + 1, col_start = #prefix, col_end = math.min(#loc, file_end) }
+    line_ranges[i] = {
+      row = #lines + 1,
+      col_start = math.min(#loc, file_end),
+      col_end = math.min(#loc, file_end + #suffix),
+    }
     loc = loc .. tag
     table.insert(lines, loc)
     local first = #lines
@@ -185,7 +201,7 @@ function M.lines(t, width, missing_steps)
     ranges[i] = { first = first, last = #lines }
   end
   table.insert(lines, "")
-  return lines, ranges
+  return lines, ranges, files, line_ranges
 end
 
 ---Display lines for the pending (waiting-for-the-agent) state at `width`
