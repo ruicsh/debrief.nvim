@@ -158,12 +158,39 @@ local function location_line(prefix, shown_file, suffix, width)
   return loc, shown_file
 end
 
+---Location-line prefix assembly shared by main and annex rows: `head`
+---(step number or annex indent) + status text + file icon (when
+---`icon_for` supplies one). Returns the prefix plus the bare status
+---text and glyph so callers can span each piece.
+---@param head string
+---@param status string
+---@param file string
+---@param icon_for? fun(path: string): (string, string|nil)
+---@return string prefix
+---@return string devicon
+---@return string|nil devicon_group
+---@return string status_text
+local function location_prefix(head, status, file, icon_for)
+  local status_text = status == "" and "" or status .. " "
+  local devicon, devicon_group = "", nil
+  if icon_for then
+    devicon, devicon_group = icon_for(file)
+    devicon = devicon or ""
+  end
+  local devicon_text = devicon == "" and "" or devicon .. " "
+  return head .. status_text .. devicon_text, devicon, devicon_group, status_text
+end
+
 ---Display lines for `t` at `width` columns, plus the 1-based row range each
 ---step occupies and the byte spans of the filename, the line range, and
 ---the status icon on each step's location line (0-based starts,
 ---exclusive ends, for extmarks). Each step's `also` annex entries render
 ---as indented location rows under its why, inside the step's range; their
----rows and spans come back as the sixth return.
+---rows and spans come back as the sixth return. `icon_for`, when given,
+---maps a location's `file` to a glyph + highlight group (nvim-web-devicons
+---in the HUD; absent in tests): the glyph joins the prefix after the
+---status icon, and its span is the seventh return (`icons`, parallel to
+---`files`).
 ---Padded by one blank row top and bottom and one column left and right
 ---inside the border (the right column is left blank by wrapping `why`
 ---narrower, not by trailing spaces). Pure, so tests assert the layout
@@ -172,14 +199,16 @@ end
 ---@param width number
 ---@param missing_steps? table<number, boolean> step indices whose files are gone
 ---@param missing_also? table<number, table<number, boolean>> step index -> also index -> gone
+---@param icon_for? fun(path: string): (string, string|nil)
 ---@return string[] lines
 ---@return { first: number, last: number }[] ranges
 ---@return { row: integer, col_start: integer, col_end: integer }[] files
 ---@return { row: integer, col_start: integer, col_end: integer }[] line_ranges
 ---@return { row: integer, col_start: integer, col_end: integer, group: string|nil }[] statuses
----@return table[] also_rows annex rows: step, sub, row, file/range/status byte spans
-function M.lines(t, width, missing_steps, missing_also)
-  local lines, ranges, files, line_ranges, statuses, also_rows = { "" }, {}, {}, {}, {}, {}
+---@return table[] also_rows annex rows: step, sub, row, file/range/status/icon byte spans
+---@return { row: integer, col_start: integer, col_end: integer, group: string|nil }[] icons
+function M.lines(t, width, missing_steps, missing_also, icon_for)
+  local lines, ranges, files, line_ranges, statuses, also_rows, icons = { "" }, {}, {}, {}, {}, {}, {}
   -- The summary heads the tour, capped at three lines so a verbose agent
   -- cannot push the steps below the HUD's height cap.
   if t.summary and t.summary:match("%S") then
@@ -208,12 +237,12 @@ function M.lines(t, width, missing_steps, missing_also)
   for i, step in ipairs(t.steps) do
     local range = step.end_line and step.end_line ~= step.line and ("-" .. step.end_line) or ""
     local deleted = step.kind == "deleted"
-    -- Status icon just before the filename, per `status_of`.
+    -- Status icon just before the filename, per `status_of`, then the
+    -- file icon (devicons) when the caller supplies one.
     local status = status_of(step, missing_steps ~= nil and missing_steps[i] == true)
     local status_group = status ~= "" and "DebriefStatus" or nil
-    local icon = status == "" and "" or status .. " "
     local number = string.format(" %d. ", i)
-    local prefix = number .. icon
+    local prefix, devicon, devicon_group, status_text = location_prefix(number, status, step.file, icon_for)
     local suffix = string.format(":%d%s", step.line, range)
     local shown_file = step.file
     if step.old_file and not deleted then
@@ -237,6 +266,12 @@ function M.lines(t, width, missing_steps, missing_also)
       col_end = math.min(#loc, #number + #status),
       group = status_group,
     }
+    icons[i] = {
+      row = #lines + 1,
+      col_start = math.min(#loc, #number + #status_text),
+      col_end = math.min(#loc, #number + #status_text + #devicon),
+      group = devicon ~= "" and devicon_group or nil,
+    }
     table.insert(lines, loc)
     local first = #lines
     for _, text in ipairs(wrap(step.why, why_width)) do
@@ -249,8 +284,8 @@ function M.lines(t, width, missing_steps, missing_also)
       local entry_range = entry.end_line and entry.end_line ~= entry.line and ("-" .. entry.end_line) or ""
       local entry_missing = missing_also ~= nil and missing_also[i] ~= nil and missing_also[i][sub] == true
       local entry_status = status_of(entry, entry_missing)
-      local entry_icon = entry_status == "" and "" or entry_status .. " "
-      local entry_prefix = "    " .. entry_icon
+      local entry_prefix, entry_devicon, entry_devicon_group, entry_status_text =
+        location_prefix("    ", entry_status, entry.file, icon_for)
       local entry_suffix = string.format(":%d%s", entry.line, entry_range)
       local entry_shown = entry.file
       if entry.old_file and entry.kind ~= "deleted" then
@@ -271,12 +306,15 @@ function M.lines(t, width, missing_steps, missing_also)
         status_col_start = math.min(#entry_loc, 4),
         status_col_end = math.min(#entry_loc, 4 + #entry_status),
         status_group = entry_status ~= "" and "DebriefStatus" or nil,
+        icon_col_start = math.min(#entry_loc, 4 + #entry_status_text),
+        icon_col_end = math.min(#entry_loc, 4 + #entry_status_text + #entry_devicon),
+        icon_group = entry_devicon ~= "" and entry_devicon_group or nil,
       })
     end
     ranges[i] = { first = first, last = #lines }
   end
   table.insert(lines, "")
-  return lines, ranges, files, line_ranges, statuses, also_rows
+  return lines, ranges, files, line_ranges, statuses, also_rows, icons
 end
 
 ---Display lines for the pending (waiting-for-the-agent) state at `width`

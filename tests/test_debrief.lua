@@ -516,6 +516,116 @@ local function main()
     )
   end
 
+  do
+    -- hud lines: a caller-supplied icon resolver (devicons in the HUD)
+    -- prefixes main and annex location lines after the status icon, with
+    -- its own span + group; filenames keep their span, narrow widths
+    -- keep the icon slot while the path ellipsizes.
+    local seen = {}
+    local function fake_icon_for(path)
+      table.insert(seen, path)
+      if path:match("%.ts$") then
+        return "T", "DevIconTs"
+      end
+      if path:match("%.md$") then
+        return "m", "DevIconMd"
+      end
+      if path == "new.py" then
+        return "N", "DevIconPy"
+      end
+      return "", nil
+    end
+    local icon_tour = assert(tour_mod.parse({
+      steps = {
+        { file = "src/api.ts", line = 10, why = "Main.", also = { { file = "docs/api.md", line = 1 } } },
+        { file = "new.py", old_file = "old.lua", line = 2, why = "Moved.", kind = "renamed" },
+        { file = "plain.txt", line = 1, why = "No icon." },
+      },
+    }, root, "/t.json"))
+    local icon_lines, _, icon_files, _, icon_statuses, icon_also, icon_spans =
+      hud._lines(icon_tour, 60, { [1] = true }, nil, fake_icon_for)
+    eq(icon_lines[2], " 1. ! T src/api.ts:10", "hud icon sits after the status, before the filename")
+    eq(icon_lines[4], "    m docs/api.md:1", "hud annex row carries its file icon")
+    local main_icon = assert(icon_spans[1])
+    eq(
+      assert(icon_lines[main_icon.row]):sub(main_icon.col_start + 1, main_icon.col_end),
+      "T",
+      "render spans the file icon"
+    )
+    eq(main_icon.group, "DevIconTs", "render names the file icon group")
+    local main_file = assert(icon_files[1])
+    eq(
+      assert(icon_lines[main_file.row]):sub(main_file.col_start + 1, main_file.col_end),
+      "src/api.ts",
+      "hud filename span excludes the file icon"
+    )
+    local main_status = assert(icon_statuses[1])
+    eq(
+      assert(icon_lines[main_status.row]):sub(main_status.col_start + 1, main_status.col_end),
+      "!",
+      "render status span survives beside the file icon"
+    )
+    local annex_icon = assert(icon_also[1])
+    eq(
+      icon_lines[annex_icon.row]:sub(annex_icon.icon_col_start + 1, annex_icon.icon_col_end),
+      "m",
+      "render spans the annex file icon"
+    )
+    eq(annex_icon.icon_group, "DevIconMd", "render names the annex file icon group")
+    local renamed_icon_line = false
+    for _, line in ipairs(icon_lines) do
+      if line:find(" 2. M N old.lua -> new.py:2", 1, true) then
+        renamed_icon_line = true
+      end
+    end
+    eq(renamed_icon_line, true, "hud renamed icon comes from the new path")
+    eq(vim.tbl_contains(seen, "new.py"), true, "icon resolver sees the new path")
+    eq(vim.tbl_contains(seen, "old.lua -> new.py"), false, "icon resolver never sees the old path display")
+    local plain_icon = assert(icon_spans[3])
+    eq(plain_icon.group, nil, "render gives an iconless step no icon group")
+    eq(plain_icon.col_end > plain_icon.col_start, false, "render gives an iconless step an empty icon span")
+    local narrow_icon_lines = hud._lines(icon_tour, 20, nil, nil, fake_icon_for)
+    eq(vim.fn.strdisplaywidth(assert(narrow_icon_lines[2])) <= 20, true, "hud narrow icon location fits the width")
+    eq(assert(narrow_icon_lines[2]):find("^ 1%. T ") ~= nil, true, "hud keeps the file icon at a narrow width")
+    eq(hud._lines(icon_tour, 60)[2], " 1. src/api.ts:10", "without a resolver the location layout is unchanged")
+  end
+
+  do
+    -- devicon resolver: basename + extension into get_icon (default icon
+    -- on), group passed through; a broken or absent plugin yields "".
+    local seen_opts
+    package.loaded["nvim-web-devicons"] = {
+      get_icon = function(name, ext, opts)
+        seen_opts = opts
+        return "[" .. name .. "|" .. (ext or "") .. "]", "DevIconStub"
+      end,
+    }
+    local glyph, group = hud._devicon_for("src/deep/api.ts")
+    eq(glyph, "[api.ts|ts]", "devicon resolver passes basename and extension")
+    eq(group, "DevIconStub", "devicon resolver passes the group through")
+    eq(seen_opts and seen_opts.default, true, "devicon resolver asks for the default icon")
+    glyph = hud._devicon_for("Makefile")
+    eq(glyph, "[Makefile|]", "devicon resolver passes extensionless names whole")
+    glyph = hud._devicon_for("Src/Foo.TS")
+    eq(glyph, "[Foo.TS|ts]", "devicon resolver lowercases the extension")
+    package.loaded["nvim-web-devicons"] = {
+      get_icon = function()
+        error("boom")
+      end,
+    }
+    glyph, group = hud._devicon_for("a.ts")
+    eq(glyph, "", "devicon resolver swallows a broken devicons")
+    eq(group, nil, "broken devicons gives no group")
+    package.loaded["nvim-web-devicons"] = {}
+    glyph, group = hud._devicon_for("a.ts")
+    eq(glyph, "", "devicon resolver is empty without a get_icon")
+    eq(group, nil, "malformed devicons gives no group")
+    package.loaded["nvim-web-devicons"] = nil
+    glyph, group = hud._devicon_for("a.ts")
+    eq(glyph, "", "devicon resolver is empty without the plugin")
+    eq(group, nil, "absent devicons gives no group")
+  end
+
   -- pending lines: the spinner glyph advances with the frame.
   local pending_first = table.concat(hud._pending_lines(60, 1), "\n")
   local pending_second = table.concat(hud._pending_lines(60, 2), "\n")
@@ -1046,6 +1156,8 @@ local function main()
   require("debrief").setup({ agent = "claude" })
   ---@diagnostic disable-next-line: param-type-mismatch
   require("debrief").setup({ hud = { width = 2, position = "middle" } })
+  ---@diagnostic disable-next-line: param-type-mismatch
+  require("debrief").setup({ hud = { devicons = "yes" } })
   vim.notify = orig_notify
   eq(#warnings >= 3, true, "malformed hud/agent options warn instead of throwing")
   local all_warnings = table.concat(warnings, "\n")
@@ -1053,6 +1165,7 @@ local function main()
   contains(all_warnings, "agent must be a table", "string agent warns as a table")
   contains(all_warnings, "hud.position", "bad hud position warns by name")
   contains(all_warnings, "hud.width", "bad hud width warns by name")
+  contains(all_warnings, "hud.devicons", "non-boolean hud.devicons warns by name")
 
   -- setup validates a copy: the caller's opts table is never mutated.
   local caller_opts = { hud = { width = 2 }, agent = { tool = 123 }, request = { base = "--evil" } }
@@ -2076,6 +2189,67 @@ local function main()
     eq(hud.also_next(), false, "also-next on a step without also is a no-op")
     eq(vim.api.nvim_win_get_cursor(0)[1], 2, "no-op also-next stays on the step")
   end
+  -- devicons: a stubbed nvim-web-devicons paints glyphs in its own
+  -- DevIcon* groups on main and annex rows; hud.devicons=false drops them.
+  do
+    package.loaded["nvim-web-devicons"] = {
+      get_icon = function(name)
+        if name:match("%.ts$") then
+          return "T", "DevIconTs"
+        end
+        return "F", "DevIconFile"
+      end,
+    }
+    local iconed = assert(tour_mod.parse({
+      title = "Icons",
+      steps = {
+        { file = "a.ts", line = 1, why = "Iconed.", also = { { file = "b.ts", line = 1 } } },
+      },
+    }, stale_dir, stale_dir .. "/icons.json"))
+    hud.set_tour(iconed)
+    hud.open({ focus = false })
+    local painted_icon_groups = {}
+    local function hud_lines_now()
+      local collected = {}
+      for _, win in ipairs(vim.api.nvim_list_wins()) do
+        if vim.api.nvim_win_get_config(win).relative ~= "" then
+          collected = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+        end
+      end
+      return collected
+    end
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local icon_buf = vim.api.nvim_win_get_buf(win)
+        for _, mark in
+          ipairs(
+            vim.api.nvim_buf_get_extmarks(
+              icon_buf,
+              vim.api.nvim_get_namespaces()["debrief.hud"],
+              0,
+              -1,
+              { details = true }
+            )
+          )
+        do
+          if mark[4].hl_group and mark[4].hl_group:sub(1, 7) == "DevIcon" then
+            local icon_line = assert(vim.api.nvim_buf_get_lines(icon_buf, mark[2], mark[2] + 1, false)[1])
+            painted_icon_groups[icon_line:sub(mark[3] + 1, mark[4].end_col)] = mark[4].hl_group
+          end
+        end
+      end
+    end
+    eq(painted_icon_groups.T, "DevIconTs", "HUD paints file icons with the devicon group")
+    eq(vim.tbl_contains(hud_lines_now(), " 1. T a.ts:1"), true, "HUD main location line carries the file icon")
+    eq(vim.tbl_contains(hud_lines_now(), "    T b.ts:1"), true, "HUD annex location line carries the file icon")
+    require("debrief").setup({ hud = { devicons = false } })
+    hud.goto_index(1)
+    eq(vim.tbl_contains(hud_lines_now(), " 1. a.ts:1"), true, "hud.devicons=false drops the file icons on repaint")
+    require("debrief").setup({})
+    package.loaded["nvim-web-devicons"] = nil
+    hud.hide()
+  end
+
   ar._command({ "close" })
   vim.fn.delete(stale_dir, "rf")
 
@@ -2133,7 +2307,7 @@ local function main()
     end,
   }
   require("debrief.health").check(stub)
-  eq(#sections, 3, "health reports three sections")
+  eq(#sections, 4, "health reports four sections")
   eq(errors, 0, "health has no errors in a bare setup")
 
   -- health: a configured agent CLI missing from PATH warns instead of OK.
@@ -2152,6 +2326,21 @@ local function main()
     end
   end
   eq(gemini_ok, false, "missing configured agent CLI is not reported OK")
+
+  -- health: an installed nvim-web-devicons reports OK (optional), and
+  -- removing it is info, never an error.
+  sections, errors, ok_msgs = {}, 0, {}
+  package.loaded["nvim-web-devicons"] = {}
+  require("debrief.health").check(stub)
+  package.loaded["nvim-web-devicons"] = nil
+  local devicons_ok = false
+  for _, msg in ipairs(ok_msgs) do
+    if msg:find("nvim-web-devicons", 1, true) then
+      devicons_ok = true
+    end
+  end
+  eq(devicons_ok, true, "installed devicons is reported OK")
+  eq(errors, 0, "devicons health is never an error")
 
   print(string.format("debrief tests: OK (%d checks)", checks))
 end

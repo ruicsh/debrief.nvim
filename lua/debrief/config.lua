@@ -83,7 +83,7 @@ function M.validate(opts)
     "",
     unknown
   )
-  collect_unknown(out.hud, { position = true, width = true, border = true }, "hud.", unknown)
+  collect_unknown(out.hud, { position = true, width = true, border = true, devicons = true }, "hud.", unknown)
   collect_unknown(out.agent, { tool = true, model = true, timeout = true }, "agent.", unknown)
   collect_unknown(out.sidekick, { tool = true, model = true, timeout = true }, "sidekick.", unknown)
   collect_unknown(out.request, { sink = true, base = true }, "request.", unknown)
@@ -128,6 +128,13 @@ function M.validate(opts)
           vim.log.levels.WARN
         )
         out.hud.border = nil
+      end
+      if out.hud.devicons ~= nil and type(out.hud.devicons) ~= "boolean" then
+        notify(
+          string.format("debrief option hud.devicons must be a boolean, got %s", type(out.hud.devicons)),
+          vim.log.levels.WARN
+        )
+        out.hud.devicons = nil
       end
     end
   end

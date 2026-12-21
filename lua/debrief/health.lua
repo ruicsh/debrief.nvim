@@ -75,6 +75,17 @@ local function agent_check(out)
   end
 end
 
+---@param out table
+local function devicons_check(out)
+  out.start("nvim-web-devicons (optional)")
+  local ok, devicons = pcall(require, "nvim-web-devicons")
+  if ok and type(devicons) == "table" then
+    out.ok("nvim-web-devicons found; HUD file icons shown unless hud.devicons = false")
+  else
+    out.info("nvim-web-devicons not found; HUD shows filenames without file icons")
+  end
+end
+
 ---Entry point for `:checkhealth debrief`.
 ---@param out? table health reporter; tests pass a stub
 function M.check(out)
@@ -82,6 +93,7 @@ function M.check(out)
   nvim_check(out)
   git_check(out)
   agent_check(out)
+  devicons_check(out)
 end
 
 return M

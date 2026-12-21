@@ -6,6 +6,7 @@ local debug_enabled = require("debrief.notify").debug_enabled
 local tour_mod = require("debrief.tour")
 local annex = require("debrief.annex")
 local render = require("debrief.render")
+local icons_mod = require("debrief.icons")
 local cursor = require("debrief.cursor")
 
 -- Test-facing aliases: layout lives in debrief.render; the suite has
@@ -15,19 +16,22 @@ M._pending_lines = render.pending_lines
 M._why_box = render.why_box
 M._step_at_row = render.step_at_row
 M._step_ref = render.step_ref
+M._devicon_for = icons_mod.for_path
 
 ---@class DebriefHudOpts
 ---@field position? "top_right"|"top_left"|"bottom_right"|"bottom_left"
 ---@field width? number fraction of the editor width, 0 < width < 1
 ---@field border? string|table border passed to nvim_open_win
+---@field devicons? boolean show nvim-web-devicons file icons when installed (default true)
 
 ---@class DebriefHudConfig
 ---@field position "top_right"|"top_left"|"bottom_right"|"bottom_left"
 ---@field width number
 ---@field border string|table
+---@field devicons boolean
 
 ---@type DebriefHudConfig
-local config = { position = "top_right", width = 0.42, border = "rounded" }
+local config = { position = "top_right", width = 0.42, border = "rounded", devicons = true }
 
 ---@type DebriefTour|nil
 local tour
@@ -147,7 +151,8 @@ end
 
 ---@param o? DebriefHudOpts
 function M.setup(o)
-  config = vim.tbl_extend("force", { position = "top_right", width = 0.42, border = "rounded" }, o or {})
+  config =
+    vim.tbl_extend("force", { position = "top_right", width = 0.42, border = "rounded", devicons = true }, o or {})
   local group = vim.api.nvim_create_augroup("debrief.hud", { clear = true })
   vim.api.nvim_create_autocmd("BufWipeout", {
     group = group,
@@ -259,6 +264,16 @@ local function geometry(nlines)
   }
 end
 
+---The icon resolver render lines take, resolved once per paint via
+---debrief.icons, unless `hud.devicons` opts out.
+---@return fun(path: string): (string, string|nil)|nil
+local function icon_resolver()
+  if config.devicons == false then
+    return nil
+  end
+  return icons_mod.resolver()
+end
+
 ---Paint the current lines into the HUD buffer and highlight the current
 ---step's rows, wrapped at the window's actual width. Assumes `buf` and `win`
 ---exist and (`tour` is set or a request is pending).
@@ -275,11 +290,14 @@ local function paint()
   local line_ranges = {}
   ---@type { row: integer, col_start: integer, col_end: integer, group: string|nil }[]
   local statuses = {}
+  ---@type { row: integer, col_start: integer, col_end: integer, group: string|nil }[]
+  local icons = {}
   ---@type table[]
   local also_rows = {}
   if tour and not pending then
     local ranges
-    lines, ranges, files, line_ranges, statuses, also_rows = render.lines(tour, width, missing, missing_also)
+    lines, ranges, files, line_ranges, statuses, also_rows, icons =
+      render.lines(tour, width, missing, missing_also, icon_resolver())
     last_ranges = ranges
     last_also_rows = also_rows
     cur = ranges[index]
@@ -335,6 +353,18 @@ local function paint()
         })
       end
     end
+    -- File icons (devicons) keep their own DevIcon* colours, above the
+    -- filename priority so the glyph never dims into the row highlight.
+    for _, icon in ipairs(icons) do
+      if icon.group and icon.col_end > icon.col_start then
+        vim.api.nvim_buf_set_extmark(buf, hud_ns, icon.row - 1, icon.col_start, {
+          end_row = icon.row - 1,
+          end_col = icon.col_end,
+          hl_group = icon.group,
+          priority = 120,
+        })
+      end
+    end
     -- Line ranges sit dimmed beside the filename on every step, whatever
     -- the row highlight does; skip a span the tail truncation erased.
     for _, line_range in ipairs(line_ranges) do
@@ -364,6 +394,14 @@ local function paint()
           end_col = entry.status_col_end,
           hl_group = entry.status_group,
           priority = 110,
+        })
+      end
+      if entry.icon_group and entry.icon_col_end > entry.icon_col_start then
+        vim.api.nvim_buf_set_extmark(buf, hud_ns, entry.row - 1, entry.icon_col_start, {
+          end_row = entry.row - 1,
+          end_col = entry.icon_col_end,
+          hl_group = entry.icon_group,
+          priority = 120,
         })
       end
       if entry.range_col_end > entry.range_col_start then
@@ -401,7 +439,7 @@ local function redraw()
   local width = vim.api.nvim_win_get_width(win)
   local lines
   if tour and not pending then
-    lines = render.lines(tour, width, missing, missing_also)
+    lines = render.lines(tour, width, missing, missing_also, icon_resolver())
   else
     lines = render.pending_lines(width, nil, pending_label)
   end
@@ -894,7 +932,7 @@ function M.open(opts)
   end
   local lines
   if tour and not pending then
-    lines = render.lines(tour, hud_width(), missing, missing_also)
+    lines = render.lines(tour, hud_width(), missing, missing_also, icon_resolver())
   else
     lines = render.pending_lines(hud_width(), nil, pending_label)
   end
