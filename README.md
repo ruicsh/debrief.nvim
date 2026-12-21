@@ -140,6 +140,8 @@ Unknown subcommands warn and list the valid ones. Subcommand names complete; aft
 | `DebriefTitle`     | HUD window title                               | Links to `Function`                                                                                 |
 | `DebriefTitleDim`  | HUD window title while unfocused               | Links to `Comment`                                                                                  |
 | `DebriefVisited`   | Visited steps in the HUD                       | Links to `Comment`                                                                                  |
+| `DebriefFile`      | Step filenames in the HUD                      | Links to `Directory`                                                                                |
+| `DebriefLineRange` | Step line ranges in the HUD (`:10-20`)         | Links to `Comment`                                                                                  |
 | `DebriefWhy`       | Current step's `why`, shown inline in the code | Links to `Comment`                                                                                  |
 
 The other groups are set with `default = true` and re-derived on `:colorscheme`, so your own definitions win (set yours before `setup()`); `DebriefHudCursor` is derived from `DebriefCurrent` instead (re-derived whenever the HUD takes focus, so restyle that row and the cursor follows):

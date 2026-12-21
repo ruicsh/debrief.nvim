@@ -233,6 +233,9 @@ Group               Where                  Default
 `DebriefTitleDim`   HUD window title while Links to `Comment`
                     unfocused
 `DebriefVisited`    Visited steps in HUD   Links to `Comment`
+`DebriefFile`       Step filenames in HUD  Links to `Directory`
+`DebriefLineRange`  Step line ranges       Links to `Comment`
+                    (`:10-20`) in HUD
 `DebriefWhy`        Current step's `why`,  Links to `Comment`
                     shown inline in the
                     code
