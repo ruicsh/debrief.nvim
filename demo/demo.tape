@@ -9,7 +9,8 @@
 # shows the keys being typed in a corner float.
 #
 # `demo/setup.sh` has rebuilt the throwaway repo (staged retry loop in
-# src/db.ts, unstaged endpoint changes in src/api.ts) and generated the
+# src/db.ts, a staged rename src/http.ts -> src/fetcher.ts and deletion
+# of src/legacy-orders.ts, unstaged endpoint changes in src/api.ts) and generated the
 # agent's tour of that round into demo/work/demo-tour.json. `demo/run.sh`
 # loads `demo/simulated-agent.lua`, which patches debrief's delivery:
 # `:Debrief request` shows the waiting HUD, and a few seconds later the
@@ -42,16 +43,16 @@ Sleep 400ms
 Type ",T"
 Wait+Screen /Waiting/
 Sleep 1500ms
-Wait+Screen /\(1\/4\)/
+Wait+Screen /\(1\/6\)/
 Sleep 3s
 
 # Walk inside the HUD: ]t, then j (both next-step keys), into the retry
 # loop the tour puts third. The code window follows each step.
 Type "]t"
-Wait+Screen /\(2\/4\)/
+Wait+Screen /\(2\/6\)/
 Sleep 2s
 Type "j"
-Wait+Screen /\(3\/4\)/
+Wait+Screen /\(3\/6\)/
 Sleep 3s
 
 # y yanks the step's file:line. <CR> drops into the code and hides the
@@ -67,29 +68,39 @@ Sleep 3s
 Type "]t"
 Sleep 2s
 Type ",t"
-Wait+Screen /\(4\/4\)/
+Wait+Screen /\(4\/6\)/
+Sleep 2s
+
+# ]t twice more: the renamed fetcher step (M status icon; walking lands
+# on src/fetcher.ts) and the deleted legacy stub (D icon; walking lands
+# nowhere, the HUD block and its why carry the stop).
+Type "]t"
+Wait+Screen /\(5\/6\)/
+Sleep 2s
+Type "]t"
+Wait+Screen /\(6\/6\)/
 Sleep 2s
 
 # Back two steps with a count, then to the first, still from inside
 # the HUD (visited steps stay dimmed behind the current one).
 Type "2[t"
-Wait+Screen /\(2\/4\)/
+Wait+Screen /\(4\/6\)/
 Sleep 1800ms
 Type "gg"
-Wait+Screen /\(1\/4\)/
+Wait+Screen /\(1\/6\)/
 Sleep 2s
 
 # q hides the HUD (tour and step stay loaded); ,t reopens it there.
 Type "q"
 Sleep 1800ms
 Type ",t"
-Wait+Screen /\(1\/4\)/
+Wait+Screen /\(1\/6\)/
 Sleep 2s
 
 # G jumps to the last step; one more ]t wraps back to the first.
 Type "G"
-Wait+Screen /\(4\/4\)/
+Wait+Screen /\(6\/6\)/
 Sleep 2s
 Type "]t"
-Wait+Screen /\(1\/4\)/
+Wait+Screen /\(1\/6\)/
 Sleep 3s

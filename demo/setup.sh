@@ -3,7 +3,10 @@
 #
 #   demo/work/acme-api   a small TypeScript service on feature/retries:
 #                        src/api.ts modified in the working tree, src/db.ts
-#                        staged with a retry loop.
+#                        staged with a retry loop, src/http.ts renamed to
+#                        src/fetcher.ts (staged), and the unused
+#                        src/legacy-orders.ts stub deleted (staged) — so
+#                        the tour exercises the M/D status icons too.
 #
 # The agent's tour of that round is generated below into
 # demo/work/demo-tour.json, outside the store. demo/simulated-agent.lua
@@ -72,6 +75,13 @@ export async function fetchJson(url: string) {
 }
 EOF
 
+cat > src/legacy-orders.ts <<'EOF'
+// Superseded by listOrders in api.ts; kept only for old clients.
+export function legacyListOrders(userId: string): string {
+  return `/legacy/orders?user=${userId}`;
+}
+EOF
+
 cat > package.json <<'EOF'
 {
   "name": "acme-api",
@@ -86,7 +96,8 @@ EOF
 git add -A
 git commit -qm "feat: add the orders endpoints"
 
-# The round is on this branch: staged retry loop, unstaged endpoint changes.
+# The round is on this branch: staged retry loop, rename, and deletion;
+# unstaged endpoint changes.
 git checkout -q -b feature/retries
 
 cat > src/db.ts <<'EOF'
@@ -114,8 +125,11 @@ EOF
 
 git add src/db.ts
 
+git mv src/http.ts src/fetcher.ts
+git rm -q src/legacy-orders.ts
+
 cat > src/api.ts <<'EOF'
-import { fetchJson } from "./http";
+import { fetchJson } from "./fetcher";
 import type { Order, User } from "./types";
 
 const BASE_URL = "https://api.acme.dev/v1";
@@ -167,8 +181,8 @@ tour = {
     "repo": repo,
     "branch": "feature/retries",
     "head": head,
-    "title": "Retries and order cancellation",
-    "summary": "listOrders filters by status, cancelOrder is new, and db queries retry with backoff.",
+    "title": "Retries, cancellation, and cleanup",
+    "summary": "listOrders filters by status, cancelOrder is new, db queries retry with backoff, fetcher.ts replaces http.ts, and the legacy orders stub is deleted.",
     "steps": [
         {
             "file": "src/api.ts",
@@ -193,6 +207,20 @@ tour = {
             "line": 14,
             "end_line": 19,
             "why": "Backoff: a failed attempt waits BACKOFF_MS * 2 ** attempt; the last error is rethrown.",
+        },
+        {
+            "file": "src/fetcher.ts",
+            "old_file": "src/http.ts",
+            "kind": "renamed",
+            "line": 1,
+            "end_line": 4,
+            "why": "Renamed from src/http.ts: the lone fetch wrapper now sits under the name its callers use.",
+        },
+        {
+            "file": "src/legacy-orders.ts",
+            "kind": "deleted",
+            "line": 1,
+            "why": "Deleted: the legacy orders stub is superseded by listOrders.",
         },
     ],
 }

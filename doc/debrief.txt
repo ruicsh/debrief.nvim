@@ -55,9 +55,10 @@ If the agent runs outside Neovim, put this in `AGENTS.md` /
      "steps": [{"file": "repo/relative/path", "kind": "core",
      "line": 1, "end_line": 2, "why": "one sentence"}]}
     Order steps logically, verify every line number, and cover
-    every file you changed. For a file you deleted or renamed away,
-    use `"kind": "deleted"` with its old path instead of skipping
-    it.
+    every file you changed. For a file you deleted, use
+    `"kind": "deleted"` with its old path; for a renamed file, use
+    one `"kind": "renamed"` step with the new path in `file` and
+    the old path in `old_file` instead of skipping it.
 
 OPTIONS                                       *debrief-options*
 
@@ -145,9 +146,10 @@ COMMANDS                                      *debrief-commands*
                      reply is ignored.
 :Debrief prompt [base]
                      Copy the debrief prompt to the clipboard (in a
-                     git repo it includes capped changed-file lists:
-                     worktree status, plus the diff vs `base` when
-                     one resolves).
+                     git repo it includes capped changed-file lists
+                     with renames paired: worktree status, plus the
+                     `--name-status` diff vs `base` when one
+                     resolves).
 :Debrief path        Show the loaded (or configured) debrief path.
 :Debrief close       Hide the HUD, forget the debrief, stop watching.
 
@@ -196,8 +198,18 @@ the debrief object. A step
 removal spellings, or `"deleted": true`) marks a removed file:
 never reported missing, and
 walking to it lands nowhere but counts visited; the HUD flags
-it with a `[deleted]` tag. Pair debrief with your own git-diff
-plugin for in-buffer before/after if you want it.
+it with `D` in the status column (`!` there marks a missing
+file). A step `kind` of "renamed" (aliases: `rename`/`move`/
+`moved`, or `"renamed": true`) marks a moved file: `file` is
+the new path (lines point there, walking lands there, reported
+missing when the new path is gone) and `old_file` (aliases:
+`renamed_from`/`from`/`old_path`/`previous_file`) is where it
+moved from; the HUD puts `M` in the status column and shows
+`old -> new` when the old path is known. A renamed `file`
+written as `"old -> new"` splits into the pair, and an
+`old_file` alone marks the step moved too. Pair debrief with
+your own git-diff plugin for in-buffer before/after if you
+want it.
 Step paths resolve against the stored `repo` root when present
 (a stored debrief loaded from its own repo resolves against the
 current repo root instead), else the debrief file's directory;
@@ -236,6 +248,9 @@ Group               Where                  Default
 `DebriefFile`       Step filenames in HUD  Links to `Directory`
 `DebriefLineRange`  Step line ranges       Links to `Comment`
                     (`:10-20`) in HUD
+`DebriefStatus*`    Status icons (D/M/!)   Deleted->`Removed`,
+                    in HUD                 Moved->`Changed`,
+                                           Missing->`DiagnosticWarn`
 `DebriefWhy`        Current step's `why`,  Links to `Comment`
                     shown inline in the
                     code
@@ -273,8 +288,8 @@ LUA API                                          *debrief-api*
 
 Debrief: `{ title, summary?, steps, path, root, timestamp?, repo,
 branch?, head?, base? }`; step:
-`{ file, abs_path, line, end_line?, kind?, why }`. `first`/`last` are
-`:Debrief` subcommands only.
+`{ file, abs_path, line, end_line?, kind?, old_file?, why }`.
+`first`/`last` are `:Debrief` subcommands only.
 
 HEALTH                                      *debrief-health*
 
