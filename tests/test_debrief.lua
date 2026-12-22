@@ -957,6 +957,8 @@ local function main()
   contains(text, '"repo": "/repo"', "prompt stamps the repo")
   contains(text, '"branch": null', "prompt renders a missing branch as null")
   contains(text, '"head": null', "prompt renders a missing head as null")
+  contains(text, "parallel blocks", "prompt batches independent tool calls")
+  contains(text, "don't re-run", "prompt skips git listings already baked in")
 
   -- prompt: an explicit base stamps the schema and names the diff range;
   -- an option-injection-shaped base drops to null and never reaches the text.
@@ -979,7 +981,7 @@ local function main()
   })
   local based_text = prompt_mod.build(base_repo .. "/.debrief.json", base_repo, "main")
   contains(based_text, '"base": "main"', "prompt stamps the explicit base")
-  contains(based_text, "git diff --name-status --find-renames main...HEAD", "prompt inspects renames against the base")
+  contains(based_text, "git diff --find-renames main...HEAD", "prompt inspects against the base")
   local invalid_base_text = prompt_mod.build(base_repo .. "/.debrief.json", base_repo, "--upload-pack=touch")
   contains(invalid_base_text, '"base": null', "option-shaped base is dropped")
   eq(invalid_base_text:find("--upload-pack", 1, true), nil, "invalid base never reaches the prompt")

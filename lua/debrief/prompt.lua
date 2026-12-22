@@ -137,12 +137,12 @@ end
 function M.build(path, root, base)
   local base_ref = M.resolve_base(root, base)
   local meta = tour_mod.meta(root, base_ref)
-  local inspect_line = "Inspect the changes yourself (git status --find-renames, git diff, and the current "
-    .. "files), then write this JSON:"
+  local inspect_line = "Inspect the changes yourself (the full git diff --find-renames HEAD for the files listed below, "
+    .. "plus any untracked files, and the current files), then write this JSON:"
   if base_ref then
-    inspect_line = "Inspect the changes yourself (git diff --name-status --find-renames "
+    inspect_line = "Inspect the changes yourself (the full git diff --find-renames "
       .. base_ref
-      .. "...HEAD, git status --find-renames, and the current files), then write this JSON:"
+      .. "...HEAD, plus any uncommitted changes, and the current files), then write this JSON:"
   end
   local meta_rule = "- Copy the meta fields (timestamp, repo, branch, head"
     .. (base_ref and ", base" or "")
@@ -174,7 +174,8 @@ function M.build(path, root, base)
       .. "); write them relative to that root, not the tour file's directory.",
     "- Order steps as a reader should meet them: entry point first, then the core logic, then supporting changes, then tests. Not alphabetical, not diff order.",
     "- One waypoint per logical change, not per file, function, or hunk. Aim for 15 steps or fewer; exceed that only for genuinely independent changes. Merge nearby or related hunks in a file into one step at the main hunk (mention the rest in why); add a second waypoint in the same file only for an unrelated change in a distant region.",
-    "- Every line/end_line must point at the current code. Open each file at the lines you claim; never copy line numbers from a diff hunk header unchecked.",
+    "- Every line/end_line must point at the current code. Open each file at the lines you claim — targeted reads around the diff hunks, not whole large files; never copy line numbers from a diff hunk header unchecked.",
+    "- Work fast: batch independent git/read calls into single parallel blocks (one block of reads, not one file per turn), run the full diff once, and don't re-run the git status/--name-status listings already given below.",
     "- why is one sentence on the reason for the change, not a restatement of the code.",
     "- Cover every behavior-meaningful change. Fold mechanical companions into the step they support as also entries (each with its own verified file/line/end_line) and name the folded group in its why: tests for one behavior are also entries of the behavior's step, docs/config for one change likewise, and pure formatting, generated files, and lockfiles get no entry unless they change behavior. also entries are annex stops the reader visits on request; the step's file is where the walk lands. Deleted and renamed files always get their own step. No waypoints for unchanged code.",
     '- kind labels the step role ("entry", "core", "support", "test", "config", "docs"); for a file you deleted use "kind": "deleted" with its old path instead of skipping it.',
