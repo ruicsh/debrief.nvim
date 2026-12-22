@@ -292,7 +292,7 @@ restyle that row and the cursor follows):
 
 REQUIREMENTS                                *debrief-requirements*
 
-Neovim >= 0.12. nvim-web-devicons is optional and off by default:
+Neovim >= 0.9. nvim-web-devicons is optional and off by default:
 set `hud.devicons = true` to show its file icon before each HUD
 filename in its own `DevIcon*` colours when installed. git is
 optional: without it, the default store keys off the current
@@ -327,7 +327,7 @@ end_line?, kind?, old_file? }`.
 HEALTH                                      *debrief-health*
 
 `:checkhealth debrief` reports the Neovim version (error below
-0.12), git availability (warning if missing), whether
+0.9), git availability (warning if missing), whether
 nvim-web-devicons is installed (info if missing), and where
 `:Debrief request` delivers: sink, agent CLI, or clipboard (a
 configured CLI missing from PATH warns by name; a resolved CLI

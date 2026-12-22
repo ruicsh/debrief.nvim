@@ -3,7 +3,7 @@
 ---no git and no agent CLI, and the request prompt falls back to the clipboard.
 local M = {}
 
-local MIN_NVIM = "0.12"
+local MIN_NVIM = "0.9"
 
 ---Health API used to be `report_*`; keep working on both shapes.
 ---@return table

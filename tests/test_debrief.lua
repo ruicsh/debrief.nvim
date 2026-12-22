@@ -33,6 +33,18 @@ if vim.fn.has("win32") == 0 then
   }
 end
 
+-- Bare 0.9 sets no Normal colours, which cursor.define() needs for its
+-- foreground fallback (DebriefCurrent is background-only); give Normal
+-- explicit colours so the HUD cursor recolour path runs on every
+-- supported version. A helper, not a main() local: main is at Lua's
+-- 200-local limit.
+local function ensure_normal_colors()
+  local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+  if normal.fg == nil or normal.bg == nil then
+    vim.api.nvim_set_hl(0, "Normal", { fg = 0xFFFFFF, bg = 0x000000 })
+  end
+end
+
 local function main()
   -- parse: the documented schema, with line numbers as numbers.
   local root = "/repo"
@@ -1577,6 +1589,8 @@ local function main()
   eq(appeared, false, "cancelled request does not load the rewritten tour")
   write_tour("Round two")
 
+  ensure_normal_colors()
+
   -- a tour arriving in response to a transparent request opens the HUD
   -- on arrival and takes focus.
   ar.request()
@@ -1607,11 +1621,11 @@ local function main()
   -- focused, the HUD cursor takes the current-step row colours so it
   -- merges into the highlight instead of sitting on it as a block, and
   -- the title takes the bright group.
-  contains(vim.o.guicursor, "n:block-DebriefHudCursor", "focused HUD recolours the normal-mode cursor")
   local hud_cursor_hl = vim.api.nvim_get_hl(0, { link = false, name = "DebriefHudCursor" })
   local hud_current_hl = vim.api.nvim_get_hl(0, { link = false, name = "DebriefCurrent" })
   local normal_hl = vim.api.nvim_get_hl(0, { link = false, name = "Normal" })
   local expected_cursor_fg = hud_current_hl.fg or normal_hl.fg
+  contains(vim.o.guicursor, "n:block-DebriefHudCursor", "focused HUD recolours the normal-mode cursor")
   eq(hud_cursor_hl.bg, hud_current_hl.bg, "HUD cursor background matches the current-step row")
   eq(hud_cursor_hl.fg, expected_cursor_fg, "HUD cursor foreground matches the current-step row")
   local focused_title = assert(vim.api.nvim_win_get_config(vim.api.nvim_get_current_win()).title)

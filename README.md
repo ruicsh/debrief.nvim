@@ -169,7 +169,7 @@ vim.api.nvim_set_hl(0, "DebriefTitle", { link = "String" })
 
 ## Requirements
 
-- Neovim >= 0.12
+- Neovim >= 0.9
 - [nvim-web-devicons](https://github.com/nvim-tree/nvim-web-devicons) (optional; set `hud.devicons = true` to show its file icon before each HUD filename in its own `DevIcon*` colours when installed)
 - git (optional; without it, the default store keys off the current directory and relative explicit paths resolve against it)
 - For `:Debrief request`: `opencode`, `claude`, `codex`, `copilot`, `gemini`, or `pi` on PATH, or a custom `request.sink`. With no sink, no `agent.tool` set, and no supported CLI installed, the prompt is copied to the clipboard instead.
@@ -194,7 +194,7 @@ A debrief is `{ title, summary?, steps, path, root, timestamp?, repo, branch?, h
 
 ## Health, tests, license
 
-`:checkhealth debrief` reports the Neovim version (error below 0.12), git availability (warning if missing), whether nvim-web-devicons is installed (info if missing), and where `:Debrief request` delivers: a custom `request.sink`, the resolved agent CLI named with its permission scope, or the clipboard (a configured CLI missing from PATH warns by name).
+`:checkhealth debrief` reports the Neovim version (error below 0.9), git availability (warning if missing), whether nvim-web-devicons is installed (info if missing), and where `:Debrief request` delivers: a custom `request.sink`, the resolved agent CLI named with its permission scope, or the clipboard (a configured CLI missing from PATH warns by name).
 
 ```bash
 just test   # headless specs

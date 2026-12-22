@@ -34,6 +34,101 @@ local M = {}
 ---@type string|nil nil keeps the per-(repository, branch) store path (see store_path)
 local configured_path
 
+-- vim.uv, vim.fs.joinpath and dot-resolving vim.fs.normalize arrived in
+-- 0.10; 0.9 exposes the same libuv binding as vim.loop, has no joinpath,
+-- and its normalize leaves "." and ".." components in place.
+local uv = vim.uv or vim.loop
+
+---@param ... string
+---@return string
+local function joinpath_fallback(...)
+  local joined = table.concat({ ... }, "/")
+  return (joined:gsub("//+", "/"))
+end
+local joinpath = vim.fs.joinpath or joinpath_fallback
+
+local iswin = package.config:sub(1, 1) == "\\"
+
+---Resolve "." and ".." components in a slash-separated path body.
+---@param body string
+---@param is_absolute boolean
+---@return string
+local function resolve_dots(body, is_absolute)
+  local parts = {}
+  for component in vim.gsplit(body, "/") do
+    if component == ".." then
+      if #parts > 0 and parts[#parts] ~= ".." then
+        table.remove(parts)
+      elseif not is_absolute then
+        table.insert(parts, component)
+      end
+    elseif component ~= "." and component ~= "" then
+      table.insert(parts, component)
+    end
+  end
+  return (is_absolute and "/" or "") .. table.concat(parts, "/")
+end
+
+---Split the anchor prefix (drive, UNC, or device path on Windows; a
+---leading "//" elsewhere) from the body of a normalized path. 0.9's
+---normalize already folded `\` and repeated slashes, so UNC and device
+---prefixes are detected on the raw path and the same components dropped
+---from the normalized body.
+---@param raw string path as passed in, before 0.9 normalize folded it
+---@param normalized string
+---@return string prefix
+---@return string body
+---@return boolean is_absolute
+local function split_prefix(raw, normalized)
+  if not iswin then
+    local double_slash = raw:sub(1, 2) == "//" and raw:sub(1, 3) ~= "///"
+    -- An extra "/" ahead of resolve_dots' own leading slash makes "//".
+    return double_slash and "/" or "", normalized, normalized:sub(1, 1) == "/"
+  end
+  local slash_raw = raw:gsub("\\", "/")
+  local prefix = slash_raw:match("^//[?.]/[^/]+") or slash_raw:match("^//[^/]+/[^/]+")
+  if prefix then
+    local body = normalized
+    local stripped = true
+    for component in prefix:gmatch("[^/]+") do
+      local head = "/" .. component
+      if body:sub(1, #head) == head then
+        body = body:sub(#head + 1)
+      else
+        stripped = false
+      end
+    end
+    if stripped then
+      return prefix, body, body:sub(1, 1) == "/"
+    end
+  end
+  local drive = normalized:match("^%a:") or slash_raw:match("^%a:")
+  if drive then
+    local body = normalized:match("^%a:(.*)$") or normalized
+    return drive, body, body:sub(1, 1) == "/"
+  end
+  return "", normalized, normalized:sub(1, 1) == "/"
+end
+
+---@param path string
+---@return string
+local function normalize_fallback(path)
+  local normalized = vim.fs.normalize(path)
+  if normalized == "" then
+    return normalized
+  end
+  local prefix, body, is_absolute = split_prefix(path, normalized)
+  local resolved = prefix .. resolve_dots(body, is_absolute)
+  if resolved == "" then
+    return "."
+  end
+  return resolved
+end
+local normalize = normalize_fallback
+if vim.fn.has("nvim-0.10") == 1 then
+  normalize = vim.fs.normalize
+end
+
 ---@param path string
 ---@return boolean
 local function is_abs(path)
@@ -101,7 +196,7 @@ local ref_cache = { root = nil, key = nil, branch = nil, head = nil }
 ---@param path string
 ---@return string
 local function stat_key(path)
-  local stat = vim.uv.fs_stat(path)
+  local stat = uv.fs_stat(path)
   if not stat then
     return ""
   end
@@ -133,8 +228,8 @@ end
 ---@param root string
 ---@return string|nil
 local function git_dir_of(root)
-  local dotgit = vim.fs.joinpath(root, ".git")
-  local stat = vim.uv.fs_stat(dotgit)
+  local dotgit = joinpath(root, ".git")
+  local stat = uv.fs_stat(dotgit)
   if not stat then
     return nil
   end
@@ -149,7 +244,7 @@ local function git_dir_of(root)
   if is_abs(target) then
     return target
   end
-  return vim.fs.normalize(vim.fs.joinpath(root, target))
+  return normalize(joinpath(root, target))
 end
 
 ---Fingerprint of the state branch/HEAD answers depend on: HEAD file stat,
@@ -162,22 +257,22 @@ local function ref_state_key(root)
   if not git_dir then
     return nil
   end
-  local head_path = vim.fs.joinpath(git_dir, "HEAD")
+  local head_path = joinpath(git_dir, "HEAD")
   local head = first_line(head_path)
   if not head then
     return nil
   end
   local common = git_dir
-  local commondir = first_line(vim.fs.joinpath(git_dir, "commondir"))
+  local commondir = first_line(joinpath(git_dir, "commondir"))
   if commondir then
-    common = vim.fs.normalize(vim.fs.joinpath(git_dir, commondir))
+    common = normalize(joinpath(git_dir, commondir))
   end
   local parts = { stat_key(head_path), head }
   local ref = head:match("^ref:%s*(.+)$")
   if ref then
-    table.insert(parts, stat_key(vim.fs.joinpath(common, ref)))
+    table.insert(parts, stat_key(joinpath(common, ref)))
   end
-  table.insert(parts, stat_key(vim.fs.joinpath(common, "packed-refs")))
+  table.insert(parts, stat_key(joinpath(common, "packed-refs")))
   return table.concat(parts, "\31")
 end
 
@@ -346,7 +441,7 @@ function M.store_path(root)
   local digest = hash(identity)
   local filename = string.format("%s-%s.json", digest, safe)
   local dir = vim.fn.stdpath("data") .. "/debrief"
-  return vim.fs.normalize(vim.fs.joinpath(dir, filename))
+  return normalize(joinpath(dir, filename))
 end
 
 ---Absolute path of the tour file for the repository at `cwd` (default: the
@@ -362,10 +457,10 @@ function M.default_path(cwd)
       return os.getenv(name) or ("$" .. name)
     end)
     if is_abs(expanded) then
-      return vim.fs.normalize(expanded)
+      return normalize(expanded)
     end
     local root = M.git_root(cwd or vim.fn.getcwd()) or cwd or vim.fn.getcwd()
-    return vim.fs.normalize(vim.fs.joinpath(root, expanded))
+    return normalize(joinpath(root, expanded))
   end
   local dir = cwd or vim.fn.getcwd()
   local root = M.git_root(dir) or dir
@@ -380,7 +475,7 @@ end
 function M.legacy_path(cwd)
   local dir = cwd or vim.fn.getcwd()
   local root = M.git_root(dir) or dir
-  return vim.fs.normalize(vim.fs.joinpath(root, ".debrief.json"))
+  return normalize(joinpath(root, ".debrief.json"))
 end
 
 ---First present field of `names` in `step`, spelled the way agents actually
@@ -515,10 +610,10 @@ local function location_of(raw, file, at, root)
     end
   end
   local expanded = expand_home(file)
-  local abs_path = is_abs(expanded) and expanded or vim.fs.joinpath(root, expanded)
+  local abs_path = is_abs(expanded) and expanded or joinpath(root, expanded)
   return {
     file = file,
-    abs_path = vim.fs.normalize(abs_path),
+    abs_path = normalize(abs_path),
     line = line,
     end_line = end_line,
     kind = kind,
@@ -664,7 +759,7 @@ end
 ---@return DebriefTour|nil
 ---@return string|nil err
 function M.read(path, root)
-  local abs_path = vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+  local abs_path = normalize(vim.fn.fnamemodify(path, ":p"))
   local handle = io.open(abs_path, "r")
   if not handle then
     return nil, string.format("no debrief at %s (ask the agent to write one with :Debrief request)", abs_path)
@@ -682,7 +777,7 @@ function M.read(path, root)
   if not base then
     base = vim.fn.fnamemodify(abs_path, ":h")
   end
-  local resolved = vim.fs.normalize(vim.fn.fnamemodify(base, ":p"))
+  local resolved = normalize(vim.fn.fnamemodify(base, ":p"))
   return M.parse(data, resolved, abs_path)
 end
 

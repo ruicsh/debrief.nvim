@@ -4,6 +4,7 @@ local notify = require("debrief.notify").notify
 local debug_log = require("debrief.notify").debug
 local debug_enabled = require("debrief.notify").debug_enabled
 local tour_mod = require("debrief.tour")
+local uv = vim.uv or vim.loop
 
 ---One supported agent CLI's headless invocation. `cmd` runs the request to
 ---completion and exits; the prompt reaches it on stdin when `stdin` is set,
@@ -509,7 +510,7 @@ local function spawn_agent(name, adapter, text, cwd, finish)
       )
     )
   end
-  local timer = vim.uv.new_timer()
+  local timer = uv.new_timer()
   if timer then
     state.timer = timer
     timer:start(math.floor(seconds * 1000), 0, function()

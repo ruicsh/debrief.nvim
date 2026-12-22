@@ -8,6 +8,7 @@ local tour_mod = require("debrief.tour")
 local notify = require("debrief.notify").notify
 local debug_log = require("debrief.notify").debug
 local debug_enabled = require("debrief.notify").debug_enabled
+local uv = vim.uv or vim.loop
 
 -- EmmyLua has no uv handle types; luv handles are userdata.
 ---@type userdata|nil
@@ -122,7 +123,7 @@ function M.start(path, root)
     debug_log(string.format("watch start: %s (dir=%s, file exists=%s)", path, dir, tostring(watched_content ~= nil)))
   end
   vim.fn.mkdir(dir, "p")
-  watch_handle = vim.uv.new_fs_event()
+  watch_handle = uv.new_fs_event()
   if not watch_handle then
     watched_path, watched_root, watched_content = nil, nil, nil
     notify("failed to watch debrief directory: " .. dir, vim.log.levels.WARN)
@@ -132,7 +133,7 @@ function M.start(path, root)
     if watch_timer then
       watch_timer:stop()
     else
-      watch_timer = vim.uv.new_timer()
+      watch_timer = uv.new_timer()
     end
     if not watch_timer then
       return

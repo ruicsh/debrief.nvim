@@ -8,6 +8,7 @@ local annex = require("debrief.annex")
 local render = require("debrief.render")
 local icons_mod = require("debrief.icons")
 local cursor = require("debrief.cursor")
+local uv = vim.uv or vim.loop
 
 -- Test-facing aliases: layout lives in debrief.render; the suite has
 -- always reached these through the hud module.
@@ -466,7 +467,7 @@ local function start_spinner()
   if spinner_timer then
     return
   end
-  spinner_timer = vim.uv.new_timer()
+  spinner_timer = uv.new_timer()
   if not spinner_timer then
     return
   end
