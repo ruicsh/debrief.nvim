@@ -3,6 +3,7 @@ local M = {}
 local hud = require("debrief.hud")
 local tour_mod = require("debrief.tour")
 local prompt_mod = require("debrief.prompt")
+local agent_mod = require("debrief.agent")
 local watch_mod = require("debrief.watch")
 local config_mod = require("debrief.config")
 local notify = require("debrief.notify").notify
@@ -163,14 +164,14 @@ end
 ---permission scope, "custom sink", or nil for the clipboard fallback.
 ---@return string|nil
 local function pending_label()
-  if prompt_mod.has_sink() then
+  if agent_mod.has_sink() then
     return "custom sink"
   end
-  local name, err = prompt_mod.resolve_agent()
+  local name, err = agent_mod.resolve_agent()
   if err or not name then
     return nil
   end
-  local scope = prompt_mod.agent_scope(name)
+  local scope = agent_mod.agent_scope(name)
   if scope then
     return name .. " (" .. scope .. ")"
   end
@@ -231,7 +232,7 @@ end
 function M.close()
   debug_log("close: cancelling any request, stopping the watch, forgetting the tour")
   request_gen = request_gen + 1
-  prompt_mod.cancel()
+  agent_mod.cancel()
   pending_prev_watch = nil
   watch_mod.stop()
   hud.close()
@@ -247,7 +248,7 @@ function M.toggle()
   if hud.is_pending() then
     debug_log("toggle: cancelling the pending request")
     request_gen = request_gen + 1
-    prompt_mod.cancel()
+    agent_mod.cancel()
     restore_prev_watch()
     hud.clear_pending()
     return hud.is_open()
@@ -443,11 +444,13 @@ function M.setup(opts)
   debug_log("setup: debug logging on")
   tour_mod.setup(opts and opts.path)
   hud.setup(opts and opts.hud)
-  prompt_mod.setup({
+  agent_mod.setup({
     agent = opts and ((opts.agent and opts.agent.tool) or (opts.sidekick and opts.sidekick.tool)),
     model = opts and ((opts.agent and opts.agent.model) or (opts.sidekick and opts.sidekick.model)),
     timeout = opts and ((opts.agent and opts.agent.timeout) or (opts.sidekick and opts.sidekick.timeout)),
     sink = opts and opts.request and opts.request.sink,
+  })
+  prompt_mod.setup({
     base = opts and opts.request and opts.request.base,
   })
 

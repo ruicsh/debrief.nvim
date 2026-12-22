@@ -55,7 +55,7 @@ end
 
 local installed = false
 
----Patch `debrief.prompt.deliver` itself rather than installing a
+---Patch `debrief.agent.deliver` itself rather than installing a
 ---`request.sink` through setup: the recording config's own setup can run
 ---after this file's LazyLoad hook and would overwrite the sink's opts,
 ---sending `:Debrief request` to a real agent. A patched function
@@ -65,7 +65,7 @@ local function install()
     return
   end
   installed = true
-  require("debrief.prompt").deliver = deliver
+  require("debrief.agent").deliver = deliver
 end
 
 local group = vim.api.nvim_create_augroup("demo.simulated-agent", { clear = true })

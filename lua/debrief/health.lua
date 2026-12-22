@@ -50,19 +50,19 @@ end
 ---@param out table
 local function agent_check(out)
   out.start("agent (debrief request)")
-  local prompt_mod = require("debrief.prompt")
-  if prompt_mod.has_sink() then
+  local agent_mod = require("debrief.agent")
+  if agent_mod.has_sink() then
     out.ok("a custom request sink is configured; no agent CLI is required")
     return
   end
-  local name, err = prompt_mod.resolve_agent()
+  local name, err = agent_mod.resolve_agent()
   if err then
     out.error(err)
     return
   end
   if name then
-    local cmd = prompt_mod.agent_cmd(name)
-    local scope = prompt_mod.agent_scope(name)
+    local cmd = agent_mod.agent_cmd(name)
+    local scope = agent_mod.agent_scope(name)
     if cmd and vim.fn.executable(cmd) == 1 then
       out.ok(string.format("direct agent adapter: %s (%s)%s", name, cmd, scope and (" — " .. scope) or ""))
     else

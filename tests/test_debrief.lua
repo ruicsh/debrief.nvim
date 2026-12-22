@@ -4,6 +4,7 @@ vim.opt.rtp:append(vim.fn.getcwd())
 local tour_mod = require("debrief.tour")
 local hud = require("debrief.hud")
 local prompt_mod = require("debrief.prompt")
+local agent_mod = require("debrief.agent")
 
 local checks = 0
 local function eq(actual, expected, msg)
@@ -43,6 +44,198 @@ local function ensure_normal_colors()
   if normal.fg == nil or normal.bg == nil then
     vim.api.nvim_set_hl(0, "Normal", { fg = 0xFFFFFF, bg = 0x000000 })
   end
+end
+
+---Per-adapter permission grants, driven through fake CLIs: each adapter
+---must run with only read-only git, file reads, and the tour write.
+---A top-level function (not nested in main) for the 200-local limit.
+---@param fakebin string
+---@param fake_agent fun(name: string, body: string)
+local function permission_agent_tests(fakebin, fake_agent)
+  -- permissions: claude gets git diff/status only, no Edit, and Write
+  -- scoped to the exact tour path handed to deliver.
+  fake_agent("claude", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/claude_args_seen.txt\nexit 0")
+  agent_mod.setup({ agent = "claude" })
+  local perm_tour, perm_delivered, perm_args
+  perm_tour = fakebin .. "/tour.json"
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok)
+    perm_delivered = sent_ok
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "claude permissions delivery reports back"
+  )
+  eq(perm_delivered, true, "claude permissions delivery succeeds")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/claude_args_seen.txt"), "\n")
+  contains(
+    perm_args,
+    "Bash(git diff *),Bash(git status *),Read,Write(" .. perm_tour .. ")",
+    "claude tools allow read-only git and Write at the tour path only"
+  )
+  eq(perm_args:find("Edit", 1, true), nil, "claude gets no Edit tool")
+  eq(perm_args:find("Bash(git *)", 1, true), nil, "claude git grant names diff/status only")
+
+  -- permissions: copilot runs a restricted tool set (no allow-all) with
+  -- shell limited to git diff/status and the tour dir added.
+  fake_agent("copilot", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/copilot_args_seen.txt\nexit 0")
+  agent_mod.setup({ agent = "copilot" })
+  perm_tour = fakebin .. "/tour.json"
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok)
+    perm_delivered = sent_ok
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "copilot permissions delivery reports back"
+  )
+  eq(perm_delivered, true, "copilot permissions delivery succeeds")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/copilot_args_seen.txt"), "\n")
+  contains(perm_args, "--available-tools=bash,edit,view", "copilot exposes only bash/edit/view")
+  contains(
+    perm_args,
+    "--allow-tool=read,write(" .. perm_tour .. "),shell(git diff:*),shell(git status:*)",
+    "copilot allows read, tour write, and git diff/status shell only"
+  )
+  contains(perm_args, "--add-dir\n" .. fakebin, "copilot gets the tour directory added")
+  eq(perm_args:find("--allow-all-tools", 1, true), nil, "copilot runs no allow-all grant")
+
+  -- permissions: codex keeps its workspace sandbox and gains the tour
+  -- directory as an added writable root.
+  fake_agent(
+    "codex",
+    "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/codex_args_seen.txt\nexit 0"
+  )
+  agent_mod.setup({ agent = "codex" })
+  perm_tour = fakebin .. "/tour.json"
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok)
+    perm_delivered = sent_ok
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "codex permissions delivery reports back"
+  )
+  eq(perm_delivered, true, "codex permissions delivery succeeds")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/codex_args_seen.txt"), "\n")
+  contains(perm_args, "--sandbox\nworkspace-write", "codex keeps the workspace-write sandbox")
+  contains(perm_args, "--add-dir\n" .. fakebin, "codex gets the tour directory added")
+
+  -- permissions: gemini runs no yolo mode; a per-run policy file allows
+  -- only read_file, git diff/status shell, and write_file at the tour
+  -- path, and the tour directory joins the workspace.
+  fake_agent(
+    "gemini",
+    "#!/bin/sh\nprintf '%s\\n' \"$@\" > "
+      .. fakebin
+      .. '/gemini_args_seen.txt\nprev=\nfor a in "$@"; do if [ "$prev" = "--admin-policy" ]; then cp "$a" '
+      .. fakebin
+      .. "/perm_args.txt; fi; prev=$a; done\nexit 0"
+  )
+  agent_mod.setup({ agent = "gemini" })
+  perm_tour = fakebin .. "/tour.json"
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok)
+    perm_delivered = sent_ok
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "gemini permissions delivery reports back"
+  )
+  eq(perm_delivered, true, "gemini permissions delivery succeeds")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/gemini_args_seen.txt"), "\n")
+  contains(perm_args, "--include-directories\n" .. fakebin, "gemini includes the tour directory")
+  contains(perm_args, "--admin-policy", "gemini gets a per-run policy file")
+  eq(perm_args:find("yolo", 1, true), nil, "gemini runs no yolo approval mode")
+  perm_delivered = perm_args:match("([^\n]+%.toml)")
+  eq(perm_delivered and vim.fn.filereadable(perm_delivered), 0, "gemini policy file is removed after the run")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/perm_args.txt"), "\n")
+  contains(perm_args, 'commandPrefix = ["git diff", "git status"]', "gemini policy allows git diff/status shell only")
+  perm_delivered = perm_tour:gsub("%.", "\\.")
+  contains(perm_args, 'file_path":"' .. perm_delivered .. '"', "gemini policy scopes write_file to the tour path")
+  contains(perm_args, 'toolName = "*"', "gemini policy denies every other tool")
+  contains(perm_args, "\\.ssh/", "gemini policy denies sensitive read paths")
+
+  -- permissions: a tour path carrying tool-pattern syntax (a comma)
+  -- refuses the claude request instead of widening Write to every path.
+  agent_mod.setup({ agent = "claude" })
+  perm_tour = fakebin .. "/to,ur.json"
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok, sent_err)
+    perm_delivered, perm_args = sent_ok, sent_err
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "claude unexpressible-path delivery reports back"
+  )
+  eq(perm_delivered, false, "claude refuses a tour path its Write pattern cannot express")
+  contains(perm_args or "", "cannot be expressed", "claude refusal names the cause")
+
+  -- permissions: a tour path with a quote refuses the gemini request
+  -- instead of dropping the write_file path scope from its policy.
+  agent_mod.setup({ agent = "gemini" })
+  perm_tour = fakebin .. "/to'ur.json"
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok, sent_err)
+    perm_delivered, perm_args = sent_ok, sent_err
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "gemini unexpressible-path delivery reports back"
+  )
+  eq(perm_delivered, false, "gemini refuses a tour path its policy cannot express")
+  contains(perm_args or "", "cannot be expressed", "gemini refusal names the cause")
+
+  -- permissions: opencode runs no --auto; an injected env permission
+  -- layer allows git diff/status, reads, and the tour write only.
+  fake_agent(
+    "opencode",
+    "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > "
+      .. fakebin
+      .. "/opencode_args_seen.txt\nprintf '%s\\n' \"$OPENCODE_CONFIG_CONTENT\" > "
+      .. fakebin
+      .. "/perm_args.txt\nprintf '%s\\n' \"$OPENCODE_PERMISSION\" >> "
+      .. fakebin
+      .. "/perm_args.txt\nexit 0"
+  )
+  agent_mod.setup({ agent = "opencode" })
+  perm_tour = fakebin .. "/tour.json"
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok)
+    perm_delivered = sent_ok
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "opencode permissions delivery reports back"
+  )
+  eq(perm_delivered, true, "opencode permissions delivery succeeds")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/opencode_args_seen.txt"), "\n")
+  eq(perm_args:find("--auto", 1, true), nil, "opencode runs no auto-approve grant")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/perm_args.txt"), "\n")
+  contains(perm_args, "git diff *", "opencode env layer allows git diff")
+  contains(perm_args, "git status *", "opencode env layer allows git status")
+  contains(perm_args, perm_tour, "opencode env layer allows the tour write")
 end
 
 local function main()
@@ -854,9 +1047,9 @@ local function main()
 
     -- deliver: a nonzero agent exit is a failure carrying its code.
     fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nexit 3")
-    prompt_mod.setup({ agent = "opencode" })
+    agent_mod.setup({ agent = "opencode" })
     local delivered, deliver_err
-    prompt_mod.deliver("x", function(sent_ok, sent_err)
+    agent_mod.deliver("x", function(sent_ok, sent_err)
       delivered, deliver_err = sent_ok, sent_err
     end, fakebin)
     local failed_done = vim.wait(3000, function()
@@ -869,9 +1062,9 @@ local function main()
     -- deliver: stderr rides along on a nonzero exit, so a failed agent is
     -- debuggable instead of just a number.
     fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\necho 'boom details' >&2\nexit 3")
-    prompt_mod.setup({ agent = "opencode" })
+    agent_mod.setup({ agent = "opencode" })
     local tail_delivered, tail_err
-    prompt_mod.deliver("x", function(sent_ok, sent_err)
+    agent_mod.deliver("x", function(sent_ok, sent_err)
       tail_delivered, tail_err = sent_ok, sent_err
     end, fakebin)
     eq(
@@ -888,9 +1081,9 @@ local function main()
     -- not left running to finish (and touch its marker) in the background.
     local slow_marker = fakebin .. "/slow_done.txt"
     fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nsleep 5\ntouch " .. slow_marker)
-    prompt_mod.setup({ agent = "opencode", timeout = 1 })
+    agent_mod.setup({ agent = "opencode", timeout = 1 })
     local slow_delivered, slow_err
-    prompt_mod.deliver("x", function(sent_ok, sent_err)
+    agent_mod.deliver("x", function(sent_ok, sent_err)
       slow_delivered, slow_err = sent_ok, sent_err
     end, fakebin)
     eq(
@@ -900,7 +1093,7 @@ local function main()
       true,
       "slow agent reports back at its timeout"
     )
-    prompt_mod.setup({ agent = "opencode" })
+    agent_mod.setup({ agent = "opencode" })
     eq(slow_delivered, false, "timed-out agent reported as failure")
     contains(slow_err or "", "timed out", "timeout error says why")
     eq(vim.fn.filereadable(slow_marker), 0, "timed-out agent was killed before finishing")
@@ -908,9 +1101,9 @@ local function main()
     -- an agent ignoring SIGTERM must not wedge the next delivery: the
     -- timeout settles the session before stopping the process.
     fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\ntrap '' TERM\nsleep 5\nexit 0")
-    prompt_mod.setup({ agent = "opencode", timeout = 1 })
+    agent_mod.setup({ agent = "opencode", timeout = 1 })
     local stubborn_delivered, stubborn_err
-    prompt_mod.deliver("x", function(sent_ok, sent_err)
+    agent_mod.deliver("x", function(sent_ok, sent_err)
       stubborn_delivered, stubborn_err = sent_ok, sent_err
     end, fakebin)
     eq(
@@ -922,9 +1115,9 @@ local function main()
     )
     contains(stubborn_err or "", "timed out", "SIGTERM-ignoring agent reported as timed out")
     fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nexit 0")
-    prompt_mod.setup({ agent = "opencode" })
+    agent_mod.setup({ agent = "opencode" })
     local after_delivered
-    prompt_mod.deliver("x", function(sent_ok)
+    agent_mod.deliver("x", function(sent_ok)
       after_delivered = sent_ok
     end, fakebin)
     eq(
@@ -961,7 +1154,7 @@ local function main()
 
     -- deliver: stdin adapters (opencode) get the prompt on stdin in the cwd.
     local stdin_delivered, stdin_completed
-    prompt_mod.deliver("STDIN_MARKER", function(sent_ok, _, completed)
+    agent_mod.deliver("STDIN_MARKER", function(sent_ok, _, completed)
       stdin_delivered, stdin_completed = sent_ok, completed
     end, fakebin)
     local stdin_done = vim.wait(3000, function()
@@ -974,9 +1167,9 @@ local function main()
 
     -- deliver: argv adapters (claude) get the prompt through {prompt}.
     fake_agent("claude", "#!/bin/sh\nprintf '%s' \"$4\" > " .. fakebin .. "/argv_seen.txt\nexit 0")
-    prompt_mod.setup({ agent = "claude" })
+    agent_mod.setup({ agent = "claude" })
     local argv_delivered
-    prompt_mod.deliver("ARGV_MARKER", function(sent_ok)
+    agent_mod.deliver("ARGV_MARKER", function(sent_ok)
       argv_delivered = sent_ok
     end, fakebin)
     local argv_done = vim.wait(3000, function()
@@ -993,9 +1186,9 @@ local function main()
     -- debug: the spawned-argv log redacts the prompt, so its text never
     -- reaches :messages even though argv adapters carry it in argv itself.
     require("debrief.notify").setup({ debug = true })
-    prompt_mod.setup({ agent = "claude" })
+    agent_mod.setup({ agent = "claude" })
     local secret_delivered
-    prompt_mod.deliver("PROMPT_SECRET_SENTINEL", function(sent_ok)
+    agent_mod.deliver("PROMPT_SECRET_SENTINEL", function(sent_ok)
       secret_delivered = sent_ok
     end, fakebin)
     eq(
@@ -1013,9 +1206,9 @@ local function main()
     -- debug: a streaming agent's output is capped, collapsing past the
     -- cap into one suppression line instead of flooding :messages.
     fake_agent("claude", "#!/bin/sh\nfor i in $(seq 1 150); do echo spam-$i; done\nexit 0")
-    prompt_mod.setup({ agent = "claude" })
+    agent_mod.setup({ agent = "claude" })
     local spam_delivered
-    prompt_mod.deliver("x", function(sent_ok)
+    agent_mod.deliver("x", function(sent_ok)
       spam_delivered = sent_ok
     end, fakebin)
     eq(
@@ -1032,13 +1225,13 @@ local function main()
     require("debrief.notify").setup({})
 
     -- deliver: the pi adapter runs --print with no session and the
-    -- read/bash/edit/write tool allowlist, prompt last through {prompt}.
+    -- read/bash/write tool allowlist, prompt last through {prompt}.
     -- The fake reads stdin to EOF first, like real pi with piped stdin:
     -- delivery only completes if debrief closes the job's stdin pipe.
     fake_agent("pi", "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/pi_args_seen.txt\nexit 0")
-    prompt_mod.setup({ agent = "pi" })
+    agent_mod.setup({ agent = "pi" })
     local pi_delivered
-    prompt_mod.deliver("PI_MARKER", function(sent_ok)
+    agent_mod.deliver("PI_MARKER", function(sent_ok)
       pi_delivered = sent_ok
     end, fakebin)
     local pi_done = vim.wait(3000, function()
@@ -1049,14 +1242,17 @@ local function main()
     local pi_args = table.concat(vim.fn.readfile(fakebin .. "/pi_args_seen.txt"), "\n")
     contains(pi_args, "--print\n--no-session", "pi runs print mode with no session")
     contains(pi_args, "--no-extensions\n--no-mcp", "pi loads no extensions or MCP servers")
-    contains(pi_args, "--tools\nread,bash,edit,write", "pi allowlists read/bash/edit/write")
-    contains(pi_args, "edit,write\nPI_MARKER", "pi receives the prompt as the last argument")
+    contains(pi_args, "--tools\nread,bash,write", "pi allowlists read/bash/write")
+    eq(pi_args:find("edit", 1, true), nil, "pi gets no edit tool: Write covers the tour file")
+    contains(pi_args, "bash,write\nPI_MARKER", "pi receives the prompt as the last argument")
+
+    permission_agent_tests(fakebin, fake_agent)
 
     -- deliver: agent.model expands to the adapter's --model flag pair.
     fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/args_seen.txt\nexit 0")
-    prompt_mod.setup({ agent = "opencode", model = "test-model-1" })
+    agent_mod.setup({ agent = "opencode", model = "test-model-1" })
     local model_delivered
-    prompt_mod.deliver("MODEL_MARKER", function(sent_ok)
+    agent_mod.deliver("MODEL_MARKER", function(sent_ok)
       model_delivered = sent_ok
     end, fakebin)
     local model_done = vim.wait(3000, function()
@@ -1069,7 +1265,7 @@ local function main()
       "--model\ntest-model-1",
       "model expands to flag plus value"
     )
-    prompt_mod.setup({ agent = "opencode" })
+    agent_mod.setup({ agent = "opencode" })
   end
   if vim.fn.has("win32") == 0 then
     fake_agent_tests()
@@ -1077,9 +1273,9 @@ local function main()
 
   -- deliver: an unknown configured agent fails by name, listing the
   -- supported adapters, and spawns nothing.
-  prompt_mod.setup({ agent = "nosuchagent" })
+  agent_mod.setup({ agent = "nosuchagent" })
   local unknown_delivered, unknown_err
-  prompt_mod.deliver("x", function(sent_ok, sent_err)
+  agent_mod.deliver("x", function(sent_ok, sent_err)
     unknown_delivered, unknown_err = sent_ok, sent_err
   end, fakebin)
   eq(unknown_delivered, false, "unknown agent reported as failure")
@@ -1088,14 +1284,16 @@ local function main()
   contains(unknown_err or "", "opencode", "unknown agent error lists supported adapters")
 
   -- deliver: a configured adapter whose CLI is not in PATH fails by name
-  -- and spawns nothing (PATH here holds only the fake opencode/claude).
-  prompt_mod.setup({ agent = "gemini" })
-  vim.env.PATH = fakebin
+  -- and spawns nothing (PATH here is an empty dir: every adapter has a
+  -- fake in fakebin by now).
+  agent_mod.setup({ agent = "gemini" })
+  vim.env.PATH = vim.fn.tempname()
   local ghost_delivered, ghost_err
-  prompt_mod.deliver("x", function(sent_ok, sent_err)
+  agent_mod.deliver("x", function(sent_ok, sent_err)
     ghost_delivered, ghost_err = sent_ok, sent_err
   end, fakebin)
   vim.env.PATH = fake_orig_path
+  agent_mod.setup({})
   prompt_mod.setup({})
   eq(ghost_delivered, false, "missing CLI reported as failure")
   contains(ghost_err or "", "gemini", "missing CLI error names the agent")
@@ -1103,16 +1301,17 @@ local function main()
 
   -- deliver: a sink can report completion (done's third argument) when its
   -- agent already wrote the tour file, not only direct agents.
-  prompt_mod.setup({
+  agent_mod.setup({
     sink = function(_, done)
       done(true, nil, true)
     end,
   })
   local sink_completed
-  prompt_mod.deliver("x", function(sent_ok, _, completed)
+  agent_mod.deliver("x", function(sent_ok, _, completed)
     eq(sent_ok, true, "completed sink reported as delivered")
     sink_completed = completed
   end, fakebin)
+  agent_mod.setup({})
   prompt_mod.setup({})
   eq(sink_completed, true, "sink completion reaches the deliver callback")
   vim.fn.delete(fakebin, "rf")
@@ -1143,7 +1342,7 @@ local function main()
   end
   require("debrief").setup({ agent = { tool = "opencode", model = "test-model-1" } })
   eq(#warnings, 0, "agent option accepted without unknown-option warning")
-  eq(prompt_mod.resolve_agent(), "opencode", "agent option names the adapter")
+  eq(agent_mod.resolve_agent(), "opencode", "agent option names the adapter")
   warnings = {}
   ---@diagnostic disable-next-line: param-type-mismatch
   require("debrief").setup({ agent = { timeout = "soon" } })
@@ -1155,10 +1354,12 @@ local function main()
   require("debrief").setup({ sidekick = { tool = "claude" } })
   vim.notify = orig_notify
   contains(warnings[1] or "", "sidekick is deprecated", "sidekick option warns as deprecated")
-  eq(prompt_mod.resolve_agent(), "claude", "deprecated sidekick option still names the adapter")
-  eq(prompt_mod.agent_scope("nosuchagent"), nil, "unknown agent has no permission scope")
-  contains(prompt_mod.agent_scope("copilot") or "", "--allow-all-tools", "copilot scope names the grant")
-  contains(prompt_mod.agent_scope("pi") or "", "no sandbox", "pi scope names the missing sandbox")
+  eq(agent_mod.resolve_agent(), "claude", "deprecated sidekick option still names the adapter")
+  eq(agent_mod.agent_scope("nosuchagent"), nil, "unknown agent has no permission scope")
+  contains(agent_mod.agent_scope("copilot") or "", "write(tour file)", "copilot scope names the narrowed grant")
+  eq((agent_mod.agent_scope("opencode") or ""):find("--auto", 1, true), nil, "opencode scope names no auto grant")
+  contains(agent_mod.agent_scope("claude") or "", "git diff/status", "claude scope names the git grant")
+  contains(agent_mod.agent_scope("pi") or "", "no sandbox", "pi scope names the missing sandbox")
 
   -- a non-string path warns and keeps the previously configured path.
   local before_path = tour_mod.default_path()
@@ -2350,11 +2551,12 @@ local function main()
 
   -- health: a configured agent CLI missing from PATH warns instead of OK.
   sections, errors, ok_msgs = {}, 0, {}
-  prompt_mod.setup({ agent = "gemini" })
+  agent_mod.setup({ agent = "gemini" })
   local health_path = vim.env.PATH
   vim.env.PATH = "/nonexistent"
   require("debrief.health").check(stub)
   vim.env.PATH = health_path
+  agent_mod.setup({})
   prompt_mod.setup({})
   eq(errors, 0, "missing agent CLI is not a health error")
   local gemini_ok = false

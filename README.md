@@ -68,14 +68,14 @@ opts = {
 
 `:Debrief request` spawns one of these CLIs headless in a fresh session. With `agent.tool` unset, the first installed wins, in table order; pin one by setting `agent.tool`. The scope column is the permission grant the adapter runs with, as also named in the pending HUD and `:checkhealth`.
 
-| Agent       | `agent.tool` | Permission scope                              |
-| ----------- | ------------ | --------------------------------------------- |
-| OpenCode    | `"opencode"` | `--auto`                                      |
-| Claude Code | `"claude"`   | `tools: git, Read, Write, Edit`               |
-| Codex       | `"codex"`    | `sandbox workspace-write`                     |
-| Copilot     | `"copilot"`  | `--allow-all-tools`                           |
-| Gemini CLI  | `"gemini"`   | `--approval-mode=yolo`                        |
-| Pi          | `"pi"`       | `tools: read, bash, edit, write (no sandbox)` |
+| Agent       | `agent.tool` | Permission scope                                              |
+| ----------- | ------------ | ------------------------------------------------------------- |
+| OpenCode    | `"opencode"` | `permissions: git diff/status, read, write(tour file) only`   |
+| Claude Code | `"claude"`   | `tools: git diff/status, Read, Write(tour file)`              |
+| Codex       | `"codex"`    | `sandbox workspace-write + tour dir`                          |
+| Copilot     | `"copilot"`  | `tools: git diff/status shell, read, write(tour file)`        |
+| Gemini CLI  | `"gemini"`   | `policy: git diff/status, read_file, write_file(tour file)`   |
+| Pi          | `"pi"`       | `tools: read, bash, write (no sandbox)`                       |
 
 ## Commands
 
