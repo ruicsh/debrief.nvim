@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.8.0](https://github.com/ruicsh/debrief.nvim/compare/v1.7.0...v1.8.0) (2026-12-22)
+
+
+### Features
+
+* **debrief:** narrow agent permission grants ([272a752](https://github.com/ruicsh/debrief.nvim/commit/272a7524c057b41520376911ce6f36f011392247))
+
+
+### Bug Fixes
+
+* **debrief:** support Neovim 0.9 ([7d4eb63](https://github.com/ruicsh/debrief.nvim/commit/7d4eb6370842132719c00ec802e68a09b95ff243))
+
+
+### Performance Improvements
+
+* **debrief:** speed up request prompt agent turns ([d843ab7](https://github.com/ruicsh/debrief.nvim/commit/d843ab75622cea12656afea650bf84c4d7c69e97))
+
 ## [1.7.0](https://github.com/ruicsh/debrief.nvim/compare/v1.6.0...v1.7.0) (2026-12-21)
 
 
