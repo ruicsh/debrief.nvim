@@ -160,8 +160,8 @@ local function settle_delivery(path, completed, baseline)
   end
 end
 
----Delivery label for the pending HUD: the resolved agent adapter and its
----permission scope, "custom sink", or nil for the clipboard fallback.
+---Delivery label for the pending HUD: the resolved agent name,
+---"custom sink", or nil for the clipboard fallback.
 ---@return string|nil
 local function pending_label()
   if agent_mod.has_sink() then
@@ -170,10 +170,6 @@ local function pending_label()
   local name, err = agent_mod.resolve_agent()
   if err or not name then
     return nil
-  end
-  local scope = agent_mod.agent_scope(name)
-  if scope then
-    return name .. " (" .. scope .. ")"
   end
   return name
 end

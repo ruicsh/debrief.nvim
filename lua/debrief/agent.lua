@@ -9,7 +9,7 @@ local uv = vim.uv or vim.loop
 ---@field cmd string[]
 ---@field stdin boolean
 ---@field model_flag string
----@field scope string permission scope, named in the pending HUD and health
+---@field scope string permission scope, named in health
 ---@field tour_dir_flag? string flag that also grants the tour file's directory
 ---@field permission_env? fun(tour_path: string?): table<string, string> env permission layer (opencode)
 ---@field settings? fun(tour_path: string?): string per-run permissions JSON for `--settings` (antigravity)
@@ -339,7 +339,7 @@ function M.agent_cmd(name)
 end
 
 ---Permission scope an adapter runs with, so a request never silently picks
----the widest-granting CLI: named in the pending HUD and `:checkhealth`.
+---the widest-granting CLI: named in `:checkhealth`.
 ---@param name string
 ---@return string|nil
 function M.agent_scope(name)

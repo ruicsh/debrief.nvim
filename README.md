@@ -66,7 +66,7 @@ opts = {
 
 ### Supported agents
 
-`:Debrief request` spawns one of these CLIs headless in a fresh session. With `agent.tool` unset, the first installed wins, in table order; pin one by setting `agent.tool`. The scope column is the permission grant the adapter runs with, as also named in the pending HUD and `:checkhealth`.
+`:Debrief request` spawns one of these CLIs headless in a fresh session. With `agent.tool` unset, the first installed wins, in table order; pin one by setting `agent.tool`. The scope column is the permission grant the adapter runs with, as also named in `:checkhealth`.
 
 | Agent       | `agent.tool`    | Permission scope                                            |
 | ----------- | --------------- | ----------------------------------------------------------- |
@@ -92,7 +92,7 @@ opts = {
 | `:Debrief next` / `prev`           | Next / previous step (wraps); a count prefix or `:Debrief next 3` walks that many steps; with no debrief loaded, warns and does nothing                                                                                                                                                      |
 | `:Debrief also-next` / `also-prev` | Next / previous `also` annex location within the current step (wraps inside the step, skipping missing/deleted; a count cycles that many); step walks never enter the annex                                                                                                                  |
 | `:Debrief first` / `last`          | First / last step; with no debrief loaded, warns and does nothing                                                                                                                                                                                                                            |
-| `:Debrief request [base]`          | Ask the agent for a debrief diffed against `base` (default: configured `request.base`, else upstream); watch once delivered (HUD spinner names agent + scope, then opens on arrival). Toggle/close while in flight cancels it — killing a direct agent CLI outright; a late reply is ignored |
+| `:Debrief request [base]`          | Ask the agent for a debrief diffed against `base` (default: configured `request.base`, else upstream); watch once delivered (HUD spinner names the agent, then opens on arrival). Toggle/close while in flight cancels it — killing a direct agent CLI outright; a late reply is ignored |
 | `:Debrief prompt [base]`           | Copy the debrief prompt to the clipboard (in a git repo, includes capped changed-file lists with renames paired: worktree status, plus the `--name-status` diff vs `base` when one resolves)                                                                                                 |
 | `:Debrief path`                    | Show the loaded (or configured) debrief path                                                                                                                                                                                                                                                 |
 | `:Debrief close`                   | Hide HUD, forget debrief, stop watching                                                                                                                                                                                                                                                      |

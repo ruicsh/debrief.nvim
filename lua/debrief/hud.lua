@@ -81,7 +81,7 @@ local code_win
 ---buffer jump/hide/open ever need to clear, instead of every loaded buffer.
 ---@type number|nil
 local highlighted_buf
----Delivery label named in the pending HUD (agent + scope, or "custom
+---Delivery label named in the pending HUD (agent name, or "custom
 ---sink"); nil while not pending or when delivery is the clipboard.
 ---@type string|nil
 local pending_label
@@ -1000,7 +1000,7 @@ end
 ---Show the waiting state in the HUD window — same buffer, geometry, and
 ---keys as the tour — until `set_tour` replaces it on arrival. Never takes
 ---focus, so the code stays put while the agent works. `label` names the
----delivery (agent + permission scope, or "custom sink") in the wait text.
+---delivery (agent name, or "custom sink") in the wait text.
 ---@param label? string
 function M.show_pending(label)
   pending = true

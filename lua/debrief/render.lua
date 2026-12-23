@@ -323,7 +323,7 @@ end
 ---line. Pure, so tests assert the layout without a window.
 ---@param width number
 ---@param frame? number spinner frame; frame 1 when nil
----@param label? string delivery label (agent name + permission scope, or "custom sink")
+---@param label? string delivery label (agent name, or "custom sink")
 ---@return string[] lines
 function M.pending_lines(width, frame, label)
   local lines = { "" }

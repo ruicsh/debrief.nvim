@@ -1014,8 +1014,8 @@ local function main()
   local pending_second = table.concat(hud._pending_lines(60, 2), "\n")
   contains(pending_first, "waiting for the agent", "pending lines name the wait")
   eq(pending_first == pending_second, false, "pending spinner frame changes the glyph")
-  local labelled_pending = table.concat(hud._pending_lines(60, 1, "opencode (--auto)"), "\n")
-  contains(labelled_pending, "opencode (--auto)", "pending lines name the delivery label")
+  local labelled_pending = table.concat(hud._pending_lines(60, 1, "opencode"), "\n")
+  contains(labelled_pending, "via opencode — waiting", "pending lines name the delivery label")
 
   -- store path (no path option set yet): one file per (repository, branch)
   -- in the data dir, revoir-style: <hash>-<sanitized branch>.json, detached
