@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.9.0](https://github.com/ruicsh/debrief.nvim/compare/v1.8.0...v1.9.0) (2026-12-23)
+
+
+### Features
+
+* **debrief:** overhaul direct agent adapters ([6e1ac5f](https://github.com/ruicsh/debrief.nvim/commit/6e1ac5f4a7ce96499ca987d68c6d57855167f22d))
+
+
+### Performance Improvements
+
+* **debrief:** read only diff-hunk snippets in request prompt ([efe709d](https://github.com/ruicsh/debrief.nvim/commit/efe709deb14281d2e1b35e51036b6d668813cc3f))
+
 ## [1.8.0](https://github.com/ruicsh/debrief.nvim/compare/v1.7.0...v1.8.0) (2026-12-22)
 
 
