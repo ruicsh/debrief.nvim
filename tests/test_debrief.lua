@@ -52,8 +52,11 @@ end
 ---@param fakebin string
 ---@param fake_agent fun(name: string, body: string)
 local function permission_agent_tests(fakebin, fake_agent)
-  -- permissions: claude gets git diff/status only, no Edit, and Write
-  -- scoped to the exact tour path handed to deliver.
+  -- permissions: claude gets git diff/status only and its file edits
+  -- scoped to the exact tour path handed to deliver. The prompt must
+  -- precede --allowedTools (a following prompt is read as a flag value
+  -- on claude-code 2.1.x), and the scoping rule is Edit(path): a
+  -- Write(path) rule matches no file permission check there.
   fake_agent("claude", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/claude_args_seen.txt\nexit 0")
   agent_mod.setup({ agent = "claude" })
   local perm_tour, perm_delivered, perm_args
@@ -73,14 +76,18 @@ local function permission_agent_tests(fakebin, fake_agent)
   perm_args = table.concat(vim.fn.readfile(fakebin .. "/claude_args_seen.txt"), "\n")
   contains(
     perm_args,
-    "Bash(git diff *),Bash(git status *),Read,Write(" .. perm_tour .. ")",
-    "claude tools allow read-only git and Write at the tour path only"
+    "Bash(git diff *),Bash(git status *),Read,Edit(" .. perm_tour .. ")",
+    "claude tools allow read-only git and Edit at the tour path only"
   )
-  eq(perm_args:find("Edit", 1, true), nil, "claude gets no Edit tool")
+  eq(perm_args:find(",Edit,", 1, true), nil, "claude gets no unscoped Edit tool")
+  contains(perm_args, "-p\nx\n--allowedTools", "claude prompt precedes --allowedTools")
   eq(perm_args:find("Bash(git *)", 1, true), nil, "claude git grant names diff/status only")
 
   -- permissions: copilot runs a restricted tool set (no allow-all) with
-  -- shell limited to git diff/status and the tour dir added.
+  -- shell limited to git diff/status and the tour dir added. Its edit
+  -- tool is apply_patch, but the permission kind that governs it is
+  -- write(path) — an apply_patch rule matches nothing (verified against
+  -- copilot 1.0.129) — so the tour write stays scoped by exact path.
   fake_agent("copilot", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/copilot_args_seen.txt\nexit 0")
   agent_mod.setup({ agent = "copilot" })
   perm_tour = fakebin .. "/tour.json"
@@ -97,7 +104,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   )
   eq(perm_delivered, true, "copilot permissions delivery succeeds")
   perm_args = table.concat(vim.fn.readfile(fakebin .. "/copilot_args_seen.txt"), "\n")
-  contains(perm_args, "--available-tools=bash,edit,view", "copilot exposes only bash/edit/view")
+  contains(perm_args, "--available-tools=apply_patch,bash,view", "copilot exposes apply_patch/bash/view")
   contains(
     perm_args,
     "--allow-tool=read,write(" .. perm_tour .. "),shell(git diff:*),shell(git status:*)",
@@ -130,18 +137,13 @@ local function permission_agent_tests(fakebin, fake_agent)
   contains(perm_args, "--sandbox\nworkspace-write", "codex keeps the workspace-write sandbox")
   contains(perm_args, "--add-dir\n" .. fakebin, "codex gets the tour directory added")
 
-  -- permissions: gemini runs no yolo mode; a per-run policy file allows
-  -- only read_file, git diff/status shell, and write_file at the tour
-  -- path, and the tour directory joins the workspace.
-  fake_agent(
-    "gemini",
-    "#!/bin/sh\nprintf '%s\\n' \"$@\" > "
-      .. fakebin
-      .. '/gemini_args_seen.txt\nprev=\nfor a in "$@"; do if [ "$prev" = "--admin-policy" ]; then cp "$a" '
-      .. fakebin
-      .. "/perm_args.txt; fi; prev=$a; done\nexit 0"
-  )
-  agent_mod.setup({ agent = "gemini" })
+  -- permissions: antigravity runs accept-edits (no skip-permissions);
+  -- per-run --settings allow only git diff/status commands and the tour
+  -- write, and the tour directory joins the workspace via --add-dir.
+  -- A wildcard write deny would also block the tour allow (deny rules
+  -- outrank allow rules wholesale on agy; verified empirically).
+  fake_agent("agy", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/agy_args_seen.txt\nexit 0")
+  agent_mod.setup({ agent = "antigravity" })
   perm_tour = fakebin .. "/tour.json"
   perm_delivered = nil
   agent_mod.deliver("x", function(sent_ok)
@@ -152,21 +154,179 @@ local function permission_agent_tests(fakebin, fake_agent)
       return perm_delivered ~= nil
     end, 50),
     true,
-    "gemini permissions delivery reports back"
+    "antigravity permissions delivery reports back"
   )
-  eq(perm_delivered, true, "gemini permissions delivery succeeds")
-  perm_args = table.concat(vim.fn.readfile(fakebin .. "/gemini_args_seen.txt"), "\n")
-  contains(perm_args, "--include-directories\n" .. fakebin, "gemini includes the tour directory")
-  contains(perm_args, "--admin-policy", "gemini gets a per-run policy file")
-  eq(perm_args:find("yolo", 1, true), nil, "gemini runs no yolo approval mode")
-  perm_delivered = perm_args:match("([^\n]+%.toml)")
-  eq(perm_delivered and vim.fn.filereadable(perm_delivered), 0, "gemini policy file is removed after the run")
-  perm_args = table.concat(vim.fn.readfile(fakebin .. "/perm_args.txt"), "\n")
-  contains(perm_args, 'commandPrefix = ["git diff", "git status"]', "gemini policy allows git diff/status shell only")
-  perm_delivered = perm_tour:gsub("%.", "\\.")
-  contains(perm_args, 'file_path":"' .. perm_delivered .. '"', "gemini policy scopes write_file to the tour path")
-  contains(perm_args, 'toolName = "*"', "gemini policy denies every other tool")
-  contains(perm_args, "\\.ssh/", "gemini policy denies sensitive read paths")
+  eq(perm_delivered, true, "antigravity permissions delivery succeeds")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/agy_args_seen.txt"), "\n")
+  contains(perm_args, "--mode\naccept-edits", "antigravity runs accept-edits mode")
+  contains(perm_args, "--add-dir\n" .. fakebin, "antigravity adds the tour directory to the workspace")
+  contains(perm_args, "--settings\n", "antigravity gets per-run settings JSON")
+  contains(perm_args, '"command(git diff)"', "antigravity settings allow git diff only")
+  contains(perm_args, '"command(git status)"', "antigravity settings allow git status only")
+  contains(perm_args, "write_file(" .. perm_tour .. ")", "antigravity settings allow the tour write")
+  eq(perm_args:find("dangerously", 1, true), nil, "antigravity runs no skip-permissions grant")
+
+  -- permissions: a tour path with rule-breaking syntax (a closing paren)
+  -- refuses the antigravity request instead of emitting broken settings:
+  -- the path is embedded in a write_file(...) rule, not a cmd placeholder.
+  agent_mod.setup({ agent = "antigravity" })
+  perm_tour = fakebin .. "/to)ur.json"
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok, sent_err)
+    perm_delivered, perm_args = sent_ok, sent_err
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "antigravity unexpressible-path delivery reports back"
+  )
+  eq(perm_delivered, false, "antigravity refuses a tour path its settings rules cannot express")
+  contains(perm_args or "", "settings rules", "antigravity refusal names the cause")
+
+  -- permissions: grok runs single-turn (-p) with claude-style allow rules:
+  -- read-only git shell, reads, and Edit scoped to the exact tour path;
+  -- the tour directory joins the workspace via --add-dir. The prompt
+  -- precedes the rules so it cannot be swallowed as a flag value.
+  fake_agent("grok", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/grok_args_seen.txt\nexit 0")
+  agent_mod.setup({ agent = "grok" })
+  perm_tour = fakebin .. "/tour.json"
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok)
+    perm_delivered = sent_ok
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "grok permissions delivery reports back"
+  )
+  eq(perm_delivered, true, "grok permissions delivery succeeds")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/grok_args_seen.txt"), "\n")
+  contains(perm_args, "-p\nx\n--allowedTools", "grok prompt precedes --allowedTools")
+  contains(
+    perm_args,
+    "Bash(git diff *),Bash(git status *),Read,Edit(" .. perm_tour .. ")",
+    "grok tools allow read-only git and Edit at the tour path only"
+  )
+  contains(perm_args, "--add-dir\n" .. fakebin, "grok adds the tour directory to the workspace")
+  eq(perm_args:find("always-approve", 1, true), nil, "grok runs no always-approve grant")
+  eq(perm_args:find("bypassPermissions", 1, true), nil, "grok runs no bypass-permissions grant")
+
+  -- permissions: kiro runs chat --no-interactive with only the read/write
+  -- tools trusted (no trust-all-tools); git shell rides kiro's default
+  -- read-only allowances, since --trust-tools is tool-scoped, not
+  -- path-scoped (verified from kiro-cli help; no login to test runs).
+  fake_agent("kiro-cli", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/kiro_args_seen.txt\nexit 0")
+  agent_mod.setup({ agent = "kiro" })
+  perm_tour = fakebin .. "/tour.json"
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok)
+    perm_delivered = sent_ok
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "kiro permissions delivery reports back"
+  )
+  eq(perm_delivered, true, "kiro permissions delivery succeeds")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/kiro_args_seen.txt"), "\n")
+  contains(perm_args, "chat\n--no-interactive", "kiro runs chat no-interactive")
+  contains(perm_args, "--trust-tools=fs_read,fs_write", "kiro trusts only read/write tools")
+  contains(perm_args, "\nx", "kiro receives the prompt as the chat input")
+  eq(perm_args:find("trust-all-tools", 1, true), nil, "kiro runs no trust-all-tools grant")
+
+  -- permissions: qwen runs Ask Permissions (default) headless, where
+  -- shell/edit/write tools are excluded unless an allow rule keeps them
+  -- available: git-only Bash rules plus Read plus a path-scoped Edit
+  -- rule (Edit covers write_file; // is qwen's absolute-path prefix).
+  fake_agent("qwen", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/qwen_args_seen.txt\nexit 0")
+  agent_mod.setup({ agent = "qwen" })
+  perm_tour = fakebin .. "/tour.json"
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok)
+    perm_delivered = sent_ok
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "qwen permissions delivery reports back"
+  )
+  eq(perm_delivered, true, "qwen permissions delivery succeeds")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/qwen_args_seen.txt"), "\n")
+  contains(perm_args, "--approval-mode\ndefault", "qwen runs Ask Permissions mode")
+  contains(perm_args, "Bash(git diff *)", "qwen allows git diff shell only")
+  contains(perm_args, "Bash(git status *)", "qwen allows git status shell only")
+  contains(perm_args, "Edit(/" .. perm_tour .. ")", "qwen Edit rule scopes writes to the tour path")
+  contains(perm_args, "--include-directories\n" .. fakebin, "qwen includes the tour directory")
+  contains(perm_args, "x\n--approval-mode", "qwen prompt precedes the array-valued --allowed-tools flags")
+  eq(perm_args:find("yolo", 1, true), nil, "qwen runs no yolo approval mode")
+
+  -- permissions: goose runs one-shot (`run -t`) with only the developer
+  -- extension (no profile extensions) and GOOSE_MODE pinned to
+  -- smart_approve via the env layer, overriding goose's approve-everything
+  -- auto default; shell/file tools stay unscoped (no sandbox).
+  fake_agent(
+    "goose",
+    "#!/bin/sh\nprintf '%s\\n' \"$@\" > "
+      .. fakebin
+      .. "/goose_args_seen.txt\nprintf '%s' \"$GOOSE_MODE\" > "
+      .. fakebin
+      .. "/goose_env_seen.txt\nexit 0"
+  )
+  agent_mod.setup({ agent = "goose" })
+  perm_tour = fakebin .. "/tour.json"
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok)
+    perm_delivered = sent_ok
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "goose permissions delivery reports back"
+  )
+  eq(perm_delivered, true, "goose permissions delivery succeeds")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/goose_args_seen.txt"), "\n")
+  contains(perm_args, "run\n--no-session", "goose runs one-shot with no session file")
+  contains(perm_args, "--no-profile", "goose loads no profile extensions")
+  contains(perm_args, "--with-builtin\ndeveloper", "goose enables only the developer extension")
+  contains(perm_args, "-t\nx", "goose receives the prompt via -t")
+  eq(
+    table.concat(vim.fn.readfile(fakebin .. "/goose_env_seen.txt"), "\n"),
+    "smart_approve",
+    "goose runs with GOOSE_MODE pinned to smart_approve"
+  )
+
+  -- permissions: muse runs one headless prompt (`exec`) with tool
+  --approval prompts disabled but the OS sandbox left on (no --yolo,
+  -- which would disable both); writes stay unscoped by path.
+  fake_agent("muse", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/muse_args_seen.txt\nexit 0")
+  agent_mod.setup({ agent = "muse" })
+  perm_tour = fakebin .. "/tour.json"
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok)
+    perm_delivered = sent_ok
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "muse permissions delivery reports back"
+  )
+  eq(perm_delivered, true, "muse permissions delivery succeeds")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/muse_args_seen.txt"), "\n")
+  contains(perm_args, "exec\nx\n--disable-approval", "muse runs exec with approval prompts disabled")
+  eq(perm_args:find("yolo", 1, true), nil, "muse runs no yolo grant")
+  eq(perm_args:find("disable-sandbox", 1, true), nil, "muse keeps the sandbox on")
 
   -- permissions: a tour path carrying tool-pattern syntax (a comma)
   -- refuses the claude request instead of widening Write to every path.
@@ -186,23 +346,26 @@ local function permission_agent_tests(fakebin, fake_agent)
   eq(perm_delivered, false, "claude refuses a tour path its Write pattern cannot express")
   contains(perm_args or "", "cannot be expressed", "claude refusal names the cause")
 
-  -- permissions: a tour path with a quote refuses the gemini request
-  -- instead of dropping the write_file path scope from its policy.
-  agent_mod.setup({ agent = "gemini" })
-  perm_tour = fakebin .. "/to'ur.json"
+  -- permissions: with no tour path, the scoped pattern falls back to the
+  -- bare tool name for the tour rule only; sibling Bash(git ...) groups
+  -- in the same element stay intact (never collapse to a bare Bash grant).
+  agent_mod.setup({ agent = "claude" })
   perm_delivered = nil
-  agent_mod.deliver("x", function(sent_ok, sent_err)
-    perm_delivered, perm_args = sent_ok, sent_err
-  end, fakebin, perm_tour)
+  agent_mod.deliver("x", function(sent_ok)
+    perm_delivered = sent_ok
+  end, fakebin)
   eq(
     vim.wait(3000, function()
       return perm_delivered ~= nil
     end, 50),
     true,
-    "gemini unexpressible-path delivery reports back"
+    "claude nil-tour delivery reports back"
   )
-  eq(perm_delivered, false, "gemini refuses a tour path its policy cannot express")
-  contains(perm_args or "", "cannot be expressed", "gemini refusal names the cause")
+  eq(perm_delivered, true, "claude nil-tour delivery succeeds")
+  perm_args = table.concat(vim.fn.readfile(fakebin .. "/claude_args_seen.txt"), "\n")
+  contains(perm_args, "Bash(git diff *),Bash(git status *),Read,Edit", "claude nil tour path drops only the tour group")
+  eq(perm_args:find("Edit(", 1, true), nil, "claude nil tour path leaves no scoped Edit rule")
+  eq(perm_args:find("Bash,", 1, true), nil, "claude nil tour path grants no bare Bash")
 
   -- permissions: opencode runs no --auto; an injected env permission
   -- layer allows git diff/status, reads, and the tour write only.
@@ -1170,7 +1333,7 @@ local function main()
     contains(table.concat(vim.fn.readfile(fake_seen), "\n"), "STDIN_MARKER", "stdin adapter receives the prompt")
 
     -- deliver: argv adapters (claude) get the prompt through {prompt}.
-    fake_agent("claude", "#!/bin/sh\nprintf '%s' \"$4\" > " .. fakebin .. "/argv_seen.txt\nexit 0")
+    fake_agent("claude", "#!/bin/sh\nprintf '%s' \"$2\" > " .. fakebin .. "/argv_seen.txt\nexit 0")
     agent_mod.setup({ agent = "claude" })
     local argv_delivered
     agent_mod.deliver("ARGV_MARKER", function(sent_ok)
@@ -1290,7 +1453,7 @@ local function main()
   -- deliver: a configured adapter whose CLI is not in PATH fails by name
   -- and spawns nothing (PATH here is an empty dir: every adapter has a
   -- fake in fakebin by now).
-  agent_mod.setup({ agent = "gemini" })
+  agent_mod.setup({ agent = "antigravity" })
   vim.env.PATH = vim.fn.tempname()
   local ghost_delivered, ghost_err
   agent_mod.deliver("x", function(sent_ok, sent_err)
@@ -1300,7 +1463,7 @@ local function main()
   agent_mod.setup({})
   prompt_mod.setup({})
   eq(ghost_delivered, false, "missing CLI reported as failure")
-  contains(ghost_err or "", "gemini", "missing CLI error names the agent")
+  contains(ghost_err or "", "antigravity", "missing CLI error names the agent")
   contains(ghost_err or "", "not found in PATH", "missing CLI error says why")
 
   -- deliver: a sink can report completion (done's third argument) when its
@@ -1363,6 +1526,12 @@ local function main()
   contains(agent_mod.agent_scope("copilot") or "", "write(tour file)", "copilot scope names the narrowed grant")
   eq((agent_mod.agent_scope("opencode") or ""):find("--auto", 1, true), nil, "opencode scope names no auto grant")
   contains(agent_mod.agent_scope("claude") or "", "git diff/status", "claude scope names the git grant")
+  contains(agent_mod.agent_scope("claude") or "", "Edit(tour file)", "claude scope names the tour edit grant")
+  contains(agent_mod.agent_scope("grok") or "", "Edit(tour file)", "grok scope names the tour edit grant")
+  contains(agent_mod.agent_scope("kiro") or "", "no path scope", "kiro scope names the unscoped trust grant")
+  contains(agent_mod.agent_scope("qwen") or "", "Edit(tour file)", "qwen scope names the tour edit grant")
+  contains(agent_mod.agent_scope("goose") or "", "smart_approve", "goose scope names the smart_approve mode")
+  contains(agent_mod.agent_scope("muse") or "", "sandbox on", "muse scope names the sandbox-on grant")
   contains(agent_mod.agent_scope("pi") or "", "no sandbox", "pi scope names the missing sandbox")
 
   -- a non-string path warns and keeps the previously configured path.
@@ -2555,7 +2724,7 @@ local function main()
 
   -- health: a configured agent CLI missing from PATH warns instead of OK.
   sections, errors, ok_msgs = {}, 0, {}
-  agent_mod.setup({ agent = "gemini" })
+  agent_mod.setup({ agent = "antigravity" })
   local health_path = vim.env.PATH
   vim.env.PATH = "/nonexistent"
   require("debrief.health").check(stub)
@@ -2563,13 +2732,13 @@ local function main()
   agent_mod.setup({})
   prompt_mod.setup({})
   eq(errors, 0, "missing agent CLI is not a health error")
-  local gemini_ok = false
+  local antigravity_ok = false
   for _, msg in ipairs(ok_msgs) do
-    if msg:find("gemini", 1, true) then
-      gemini_ok = true
+    if msg:find("antigravity", 1, true) then
+      antigravity_ok = true
     end
   end
-  eq(gemini_ok, false, "missing configured agent CLI is not reported OK")
+  eq(antigravity_ok, false, "missing configured agent CLI is not reported OK")
 
   -- health: an installed nvim-web-devicons reports OK (optional), and
   -- removing it is info, never an error.

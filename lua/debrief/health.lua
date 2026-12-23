@@ -70,7 +70,7 @@ local function agent_check(out)
     end
   else
     out.info(
-      "no supported agent CLI found (opencode, claude, codex, copilot, gemini, pi); :Debrief request copies the prompt to the clipboard"
+      "no supported agent CLI found (opencode, claude, codex, copilot, antigravity, grok, kiro, qwen, goose, muse, pi); :Debrief request copies the prompt to the clipboard"
     )
   end
 end

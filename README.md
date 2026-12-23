@@ -53,7 +53,7 @@ opts = {
     devicons = false,       -- show nvim-web-devicons file icons before HUD filenames when installed; true opts in
   },
   agent = { -- direct agent CLI for :Debrief request, spawned headless in a fresh session
-    tool = nil,  -- "opencode"|"claude"|"codex"|"copilot"|"gemini"|"pi"; nil = first installed
+    tool = nil,  -- "opencode"|"claude"|"codex"|"copilot"|"antigravity"|"grok"|"kiro"|"qwen"|"goose"|"muse"|"pi"; nil = first installed
     model = nil, -- passed as the CLI's --model flag; nil = CLI's configured default
     timeout = nil, -- seconds a direct agent may run before it is timed out and killed; nil = 180
   },
@@ -68,14 +68,19 @@ opts = {
 
 `:Debrief request` spawns one of these CLIs headless in a fresh session. With `agent.tool` unset, the first installed wins, in table order; pin one by setting `agent.tool`. The scope column is the permission grant the adapter runs with, as also named in the pending HUD and `:checkhealth`.
 
-| Agent       | `agent.tool` | Permission scope                                              |
-| ----------- | ------------ | ------------------------------------------------------------- |
-| OpenCode    | `"opencode"` | `permissions: git diff/status, read, write(tour file) only`   |
-| Claude Code | `"claude"`   | `tools: git diff/status, Read, Write(tour file)`              |
-| Codex       | `"codex"`    | `sandbox workspace-write + tour dir`                          |
-| Copilot     | `"copilot"`  | `tools: git diff/status shell, read, write(tour file)`        |
-| Gemini CLI  | `"gemini"`   | `policy: git diff/status, read_file, write_file(tour file)`   |
-| Pi          | `"pi"`       | `tools: read, bash, write (no sandbox)`                       |
+| Agent       | `agent.tool`    | Permission scope                                            |
+| ----------- | --------------- | ----------------------------------------------------------- |
+| Antigravity | `"antigravity"` | `accept-edits (no sandbox): edits, git diff/status`            |
+| Claude Code | `"claude"`      | `tools: git diff/status, Read, Edit(tour file)`                |
+| Codex       | `"codex"`       | `sandbox workspace-write + tour dir`                           |
+| Copilot     | `"copilot"`     | `tools: git diff/status shell, read, write(tour file)`         |
+| Grok        | `"grok"`        | `tools: git diff/status, Read, Edit(tour file)`                |
+| Goose       | `"goose"`       | `smart_approve: developer extension (shell+files, no sandbox)` |
+| Kiro        | `"kiro"`        | `trusted read/write tools, default git shell (no path scope)`  |
+| Muse        | `"muse"`        | `exec: approvals disabled, sandbox on (no path scope)`         |
+| OpenCode    | `"opencode"`    | `permissions: git diff/status, read, write(tour file) only`    |
+| Pi          | `"pi"`          | `tools: read, bash, write (no sandbox)`                        |
+| Qwen        | `"qwen"`        | `tools: git diff/status, Read, Edit(tour file)`                |
 
 ## Commands
 
@@ -158,7 +163,7 @@ Unknown subcommands warn and list the valid ones. Subcommand names complete; aft
 | `DebriefAlsoFile`  | Annex (`also`) filenames in the HUD            | Links to `Comment` (dimmed behind the main file)                                                    |
 | `DebriefLineRange` | Step line ranges in the HUD (`:10-20`)         | Links to `Comment`                                                                                  |
 | `DebriefStatus`    | Status icons in HUD (`D`/`M`/`!`)              | Links to `Comment` (dim, like `DebriefLineRange`)                                                   |
-| `DevIcon*`         | File icons in HUD (from nvim-web-devicons)     | Defined by nvim-web-devicons; absent unless `hud.devicons = true` and the plugin is installed      |
+| `DevIcon*`         | File icons in HUD (from nvim-web-devicons)     | Defined by nvim-web-devicons; absent unless `hud.devicons = true` and the plugin is installed       |
 | `DebriefWhy`       | Current step's `why`, shown inline in the code | Links to `Comment`                                                                                  |
 
 The other groups are set with `default = true` and re-derived on `:colorscheme`, so your own definitions win (set yours before `setup()`); `DebriefHudCursor` is derived from `DebriefCurrent` instead (re-derived whenever the HUD takes focus, so restyle that row and the cursor follows):
@@ -172,7 +177,7 @@ vim.api.nvim_set_hl(0, "DebriefTitle", { link = "String" })
 - Neovim >= 0.9
 - [nvim-web-devicons](https://github.com/nvim-tree/nvim-web-devicons) (optional; set `hud.devicons = true` to show its file icon before each HUD filename in its own `DevIcon*` colours when installed)
 - git (optional; without it, the default store keys off the current directory and relative explicit paths resolve against it)
-- For `:Debrief request`: `opencode`, `claude`, `codex`, `copilot`, `gemini`, or `pi` on PATH, or a custom `request.sink`. With no sink, no `agent.tool` set, and no supported CLI installed, the prompt is copied to the clipboard instead.
+- For `:Debrief request`: `opencode`, `claude`, `codex`, `copilot`, `antigravity`, `grok`, `kiro`, `qwen`, `goose`, `muse`, or `pi` on PATH, or a custom `request.sink`. With no sink, no `agent.tool` set, and no supported CLI installed, the prompt is copied to the clipboard instead.
 
 ## Lua API
 

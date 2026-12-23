@@ -12,8 +12,8 @@ local uv = vim.uv or vim.loop
 ---@field scope string permission scope, named in the pending HUD and health
 ---@field tour_dir_flag? string flag that also grants the tour file's directory
 ---@field permission_env? fun(tour_path: string?): table<string, string> env permission layer (opencode)
----@field policy? fun(tour_path: string?): string supplemental policy file body (gemini)
----@field policy_flag? string flag taking the policy file path (gemini)
+---@field settings? fun(tour_path: string?): string per-run permissions JSON for `--settings` (antigravity)
+---@field settings_flag? string flag taking the settings JSON (antigravity)
 
 ---Read paths denied for opencode runs even though reads are allowed in
 ---general (last matching rule wins): credential dirs, key files, and .env
@@ -77,58 +77,21 @@ local function opencode_env(tour_path)
   }
 end
 
----Supplemental (admin-tier, so it beats built-in and user policies)
----gemini policy for one run, passed per invocation via `--admin-policy`:
----deny every tool, then allow only `read_file`, read-only git shell
----commands, and `write_file` at the exact tour path. Headless `ask_user`
----acts as deny, so the allow rules are what let the run proceed at all.
----Sensitive read paths (credential dirs, key files, `.env`) stay denied
----above the bare `read_file` allow, mirroring the opencode layer.
+---Per-run permission settings for one antigravity run, passed inline via
+---`--settings`: allow only read-only git commands and the tour write.
+---Headless runs auto-deny anything that would prompt, so unlisted
+---commands fail closed. Writes stay at accept-edits workspace scope: a
+---wildcard write deny would also block the tour allow (deny rules
+---outrank allow rules wholesale), so exact-path-only writes are not
+---expressible here (verified against agy 1.6.3).
 ---@param tour_path string?
 ---@return string
-local function gemini_policy(tour_path)
-  local write_lines = { 'toolName = "write_file"' }
-  if tour_path and not tour_path:find("['\"]") then
-    local escaped = tour_path:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?|{}])", "\\%1")
-    table.insert(write_lines, 'argsPattern = \'\\x00"file_path":"' .. escaped .. "\"'")
+local function antigravity_settings(tour_path)
+  local allow = { "command(git diff)", "command(git status)" }
+  if tour_path then
+    table.insert(allow, "write_file(" .. tour_path .. ")")
   end
-  table.insert(write_lines, 'decision = "allow"')
-  table.insert(write_lines, "priority = 500")
-  local lines = {
-    "[[rule]]",
-    'toolName = "*"',
-    'decision = "deny"',
-    "priority = 100",
-    'denyMessage = "debrief tour: tool not needed for this run"',
-    "",
-    "[[rule]]",
-    'toolName = "read_file"',
-    'decision = "allow"',
-    "priority = 500",
-    "",
-    "[[rule]]",
-    'toolName = "read_file"',
-    [[argsPattern = '\x00"file_path":"[^"]*(?:\.ssh/|\.gnupg/|\.aws/|\.azure/|\.kube/|\.docker/|/\.config/gcloud/|\.env(?:\.|")|\.pem")']],
-    'decision = "deny"',
-    "priority = 600",
-    'denyMessage = "debrief tour: sensitive path"',
-    "",
-    "[[rule]]",
-    'toolName = "read_file"',
-    [[argsPattern = '\x00"file_path":"[^"]*\.env\.example"']],
-    'decision = "allow"',
-    "priority = 700",
-    "",
-    "[[rule]]",
-    'toolName = "run_shell_command"',
-    'commandPrefix = ["git diff", "git status"]',
-    'decision = "allow"',
-    "priority = 500",
-    "",
-    "[[rule]]",
-  }
-  vim.list_extend(lines, write_lines)
-  return table.concat(lines, "\n") .. "\n"
+  return vim.fn.json_encode({ permissions = { allow = allow } })
 end
 
 ---Built-in direct adapters, keyed by the `agent.tool` name. Each runs a
@@ -137,21 +100,25 @@ end
 ---CLI's documented programmatic mode narrowed to what a tour needs:
 ---read-only git diff/status, reading the changed files, and writing the
 ---tour file. Grants that need the tour location (Write patterns, tour-dir
----flags, injected policy/env layers) are filled in per request.
+---flags, injected settings/env layers) are filled in per request.
+---Verified against live CLIs: copilot (write-kind scoping), antigravity
+---(settings rules), claude (rule syntax, pre-flight). grok, kiro, qwen,
+---goose and muse are argv parse-probed only — their permission semantics
+---are unverified until a signed-in run confirms them.
 ---@type table<string, DebriefAgentAdapter>
 local adapters = {
   claude = {
     cmd = {
       "claude",
       "-p",
+      "{prompt}",
       "{model}",
       "--allowedTools",
-      "Bash(git diff *),Bash(git status *),Read,Write({tour_path})",
-      "{prompt}",
+      "Bash(git diff *),Bash(git status *),Read,Edit({tour_path})",
     },
     stdin = false,
     model_flag = "--model",
-    scope = "tools: git diff/status, Read, Write(tour file)",
+    scope = "tools: git diff/status, Read, Edit(tour file)",
   },
   codex = {
     cmd = { "codex", "exec", "{model}", "--sandbox", "workspace-write", "--skip-git-repo-check", "-" },
@@ -167,7 +134,7 @@ local adapters = {
       "{prompt}",
       "{model}",
       "--no-ask-user",
-      "--available-tools=bash,edit,view",
+      "--available-tools=apply_patch,bash,view",
       "--allow-tool=read,write({tour_path}),shell(git diff:*),shell(git status:*)",
     },
     stdin = false,
@@ -175,14 +142,14 @@ local adapters = {
     scope = "tools: git diff/status shell, read, write(tour file)",
     tour_dir_flag = "--add-dir",
   },
-  gemini = {
-    cmd = { "gemini", "-p", "{prompt}", "{model}", "--skip-trust" },
+  antigravity = {
+    cmd = { "agy", "-p", "{prompt}", "{model}", "--mode", "accept-edits" },
     stdin = false,
     model_flag = "--model",
-    scope = "policy: git diff/status, read_file, write_file(tour file)",
-    tour_dir_flag = "--include-directories",
-    policy = gemini_policy,
-    policy_flag = "--admin-policy",
+    scope = "accept-edits (no sandbox): edits, git diff/status",
+    tour_dir_flag = "--add-dir",
+    settings = antigravity_settings,
+    settings_flag = "--settings",
   },
   opencode = {
     cmd = { "opencode", "run", "{model}" },
@@ -190,6 +157,79 @@ local adapters = {
     model_flag = "--model",
     scope = "permissions: git diff/status, read, write(tour file) only",
     permission_env = opencode_env,
+  },
+  grok = {
+    cmd = {
+      "grok",
+      "-p",
+      "{prompt}",
+      "{model}",
+      "--allowedTools",
+      "Bash(git diff *),Bash(git status *),Read,Edit({tour_path})",
+    },
+    stdin = false,
+    model_flag = "--model",
+    scope = "tools: git diff/status, Read, Edit(tour file)",
+    tour_dir_flag = "--add-dir",
+  },
+  kiro = {
+    cmd = {
+      "kiro-cli",
+      "chat",
+      "--no-interactive",
+      "{model}",
+      "--trust-tools=fs_read,fs_write",
+      "{prompt}",
+    },
+    stdin = false,
+    model_flag = "--model",
+    scope = "trusted read/write tools, default git shell (no path scope)",
+  },
+  qwen = {
+    cmd = {
+      "qwen",
+      "{prompt}",
+      "--approval-mode",
+      "default",
+      "{model}",
+      "--allowed-tools",
+      "Bash(git diff *)",
+      "--allowed-tools",
+      "Bash(git status *)",
+      "--allowed-tools",
+      "Read",
+      "--allowed-tools",
+      "Edit(/{tour_path})",
+    },
+    stdin = false,
+    model_flag = "--model",
+    scope = "tools: git diff/status, Read, Edit(tour file)",
+    tour_dir_flag = "--include-directories",
+  },
+  goose = {
+    cmd = {
+      "goose",
+      "run",
+      "--no-session",
+      "--no-profile",
+      "--with-builtin",
+      "developer",
+      "{model}",
+      "-t",
+      "{prompt}",
+    },
+    stdin = false,
+    model_flag = "--model",
+    scope = "smart_approve: developer extension (shell+files, no sandbox)",
+    permission_env = function()
+      return { GOOSE_MODE = "smart_approve" }
+    end,
+  },
+  muse = {
+    cmd = { "muse", "exec", "{prompt}", "{model}", "--disable-approval" },
+    stdin = false,
+    model_flag = "--model",
+    scope = "exec: approvals disabled, sandbox on (no path scope)",
   },
   pi = {
     cmd = {
@@ -210,10 +250,11 @@ local adapters = {
 }
 
 ---Fallback order when no tool is configured: the first installed CLI wins.
-local adapter_order = { "opencode", "claude", "codex", "copilot", "gemini", "pi" }
+local adapter_order =
+  { "opencode", "claude", "codex", "copilot", "antigravity", "grok", "kiro", "qwen", "goose", "muse", "pi" }
 
 ---@class DebriefAgentOpts
----@field agent? string adapter name (opencode, claude, codex, copilot, gemini, pi);
+---@field agent? string adapter name (opencode, claude, codex, copilot, antigravity, grok, kiro, qwen, goose, muse, pi);
 ---  nil auto-detects the first installed adapter
 ---@field model? string model passed as the adapter's `--model` flag;
 ---  nil uses the CLI's configured default model
@@ -238,7 +279,7 @@ local MAX_DEBUG_LINE_LENGTH = 200
 
 ---The in-flight direct agent, so cancel and timeout can kill it instead of
 ---merely ignoring its eventual exit.
----@type { name: string, job: number, timer: userdata|nil, cleanup?: fun(), finish: fun(ok?: boolean, err?: string, completed?: boolean) }|nil
+---@type { name: string, job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean) }|nil
 local active_agent
 
 ---Configured agent timeout in seconds, falling back to the default when
@@ -343,13 +384,17 @@ end
 
 ---Fill `{tour_path}` in one cmd element from the tour file path `tour_path`:
 ---the exact path for a scoped tool pattern, or the bare tool name when no
----path is known. A path the pattern cannot express (tool-pattern syntax)
----is refused in `spawn_agent` before this runs, never widened to bare.
+---path is known (only the parenthesized group containing the placeholder
+---is dropped, so `Edit(/{tour_path})` falls back to `Edit` while sibling
+---groups like `Bash(git diff *)` in the same element stay intact). A path
+---the pattern cannot express (tool-pattern syntax) is refused in
+---`spawn_agent` before this runs, never widened to bare.
 ---@param part string
 ---@param tour_path string?
 ---@return string
 local function subst_tour_path(part, tour_path)
-  if not part:find("{tour_path}", 1, true) then
+  local placeholder_at = part:find("{tour_path}", 1, true)
+  if not placeholder_at then
     return part
   end
   if tour_path and not tour_path:find("[,()]") then
@@ -357,7 +402,20 @@ local function subst_tour_path(part, tour_path)
       return tour_path
     end))
   end
-  return (part:gsub("%(%{tour_path}%)", ""))
+  ---@type integer?
+  local open_at
+  for i = placeholder_at - 1, 1, -1 do
+    if part:sub(i, i) == "(" then
+      open_at = i
+      break
+    end
+  end
+  ---@type integer?
+  local close_at = part:find(")", placeholder_at, true)
+  if open_at and close_at then
+    return part:sub(1, open_at - 1) .. part:sub(close_at + 1)
+  end
+  return part
 end
 
 ---Run one headless agent session for `text` in `cwd` and report through
@@ -378,10 +436,11 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
   if active_agent then
     M.cancel()
   end
-  -- Scoped tool patterns and policy files embed the tour path literally. A
-  -- path carrying their syntax (`,` separates tool rules; `()`/`*`/`?`/`[`
-  -- are glob syntax; quotes/newlines break TOML strings) cannot be
-  -- expressed exactly — refuse the request rather than widen the grant.
+  -- Scoped tool patterns and settings rules embed the tour path literally.
+  -- A path carrying their syntax (`,` separates tool rules; `()`/`*`/`?`/`[`
+  -- are glob syntax; `()`/`"`/newlines break parenthesized rule strings)
+  -- cannot be expressed exactly — refuse the request rather than widen
+  -- the grant.
   if tour_path and tour_path:find("[,()*?%[%]]") then
     for _, part in ipairs(adapter.cmd) do
       if part:find("{tour_path}", 1, true) then
@@ -390,8 +449,8 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
       end
     end
   end
-  if adapter.policy and tour_path and tour_path:find("['\"\n\r]") then
-    finish(false, string.format("%s tour path cannot be expressed in its policy file: %s", name, tour_path))
+  if adapter.settings and tour_path and tour_path:find('[()*?%[%]"\n\r]') then
+    finish(false, string.format("%s tour path cannot be expressed in its settings rules: %s", name, tour_path))
     return
   end
   local argv = {}
@@ -420,8 +479,9 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
     table.insert(display_argv, "<prompt>")
   end
   -- Tour-location grants the static cmd cannot name: the tour file's
-  -- directory (the default store sits outside the repo), a per-run policy
-  -- file, and an env permission layer. All keyed off `tour_path`.
+  -- directory (the default store sits outside the repo), per-run
+  -- settings JSON, and an env permission layer. All keyed off
+  -- `tour_path`.
   local tour_dir = tour_path and vim.fn.fnamemodify(tour_path, ":h") or nil
   if adapter.tour_dir_flag and tour_dir then
     table.insert(argv, adapter.tour_dir_flag)
@@ -429,25 +489,11 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
     table.insert(display_argv, adapter.tour_dir_flag)
     table.insert(display_argv, "<tour-dir>")
   end
-  ---@type string|nil
-  local policy_file
-  if adapter.policy and adapter.policy_flag then
-    local content = adapter.policy(tour_path)
-    policy_file = vim.fn.tempname() .. ".toml"
-    if vim.fn.writefile(vim.split(content, "\n"), policy_file) ~= 0 then
-      finish(false, "failed to write " .. name .. " policy file")
-      return
-    end
-    table.insert(argv, adapter.policy_flag)
-    table.insert(argv, policy_file)
-    table.insert(display_argv, adapter.policy_flag)
-    table.insert(display_argv, "<policy>")
-  end
-  local function cleanup_policy()
-    if policy_file then
-      vim.fn.delete(policy_file)
-      policy_file = nil
-    end
+  if adapter.settings and adapter.settings_flag then
+    table.insert(argv, adapter.settings_flag)
+    table.insert(argv, adapter.settings(tour_path))
+    table.insert(display_argv, adapter.settings_flag)
+    table.insert(display_argv, "<settings>")
   end
   local job_env = vim.fn.environ()
   if adapter.permission_env then
@@ -458,8 +504,8 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
   local seconds = timeout_seconds()
   ---@type string[]
   local stderr_lines = {}
-  ---@type { name: string, job: number, timer: userdata|nil, cleanup: fun(), finish: fun(ok?: boolean, err?: string, completed?: boolean) }
-  local state = { name = name, job = 0, timer = nil, cleanup = cleanup_policy, finish = finish }
+  ---@type { name: string, job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean) }
+  local state = { name = name, job = 0, timer = nil, finish = finish }
   local log_output = agent_output_logger(name)
   local job = vim.fn.jobstart(argv, {
     cwd = cwd,
@@ -486,7 +532,6 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
       end
     end,
     on_exit = function(_, code)
-      cleanup_policy()
       debug_log(string.format("agent %s exited code=%d", name, code))
       if state.timer then
         state.timer:stop()
@@ -513,7 +558,6 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
   })
   if type(job) ~= "number" or job <= 0 then
     debug_log("agent " .. name .. ": failed to start (job=" .. tostring(job) .. ")")
-    cleanup_policy()
     finish(false, "failed to start agent CLI: " .. name)
     return
   end
@@ -553,7 +597,6 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
           debug_log(string.format("agent %s timed out after %ss; killing job %d", name, tostring(seconds), job))
         end
         finish(false, string.format("%s timed out after %ss", name, tostring(seconds)))
-        cleanup_policy()
         pcall(vim.fn.jobstop, job)
       end)
     end)
@@ -590,9 +633,6 @@ function M.cancel()
     state.timer = nil
   end
   state.finish(false, "cancelled")
-  if state.cleanup then
-    state.cleanup()
-  end
   pcall(vim.fn.jobstop, state.job)
 end
 

@@ -98,7 +98,7 @@ OPTIONS                                       *debrief-options*
       },
       agent = {                 -- direct agent CLI for :Debrief request,
                                 -- spawned headless in a fresh session
-        tool = nil,             -- opencode|claude|codex|copilot|gemini|pi;
+        tool = nil,             -- opencode|claude|codex|copilot|antigravity|grok|kiro|qwen|goose|muse|pi;
                                 -- nil = first installed
         model = nil,            -- passed as the CLI's --model flag;
                                 -- nil = CLI's configured default
@@ -129,10 +129,15 @@ pending HUD and `:checkhealth`.
 Agent           `agent.tool`  Permission scope
 ------------    ------------  -----------------------------------------------------------
 OpenCode        "opencode"    `permissions: git diff/status, read, write(tour file) only`
-Claude Code     "claude"      `tools: git diff/status, Read, Write(tour file)`
+Claude Code     "claude"      `tools: git diff/status, Read, Edit(tour file)`
 Codex           "codex"       `sandbox workspace-write + tour dir`
 Copilot         "copilot"     `tools: git diff/status shell, read, write(tour file)`
-Gemini CLI      "gemini"      `policy: git diff/status, read_file, write_file(tour file)`
+Antigravity     "antigravity" `accept-edits (no sandbox): edits, git diff/status`
+Grok            "grok"        `tools: git diff/status, Read, Edit(tour file)`
+Goose           "goose"       `smart_approve: developer extension (shell+files, no sandbox)`
+Kiro            "kiro"        `trusted read/write tools, default git shell (no path scope)`
+Muse            "muse"        `exec: approvals disabled, sandbox on (no path scope)`
+Qwen            "qwen"        `tools: git diff/status, Read, Edit(tour file)`
 Pi              "pi"          `tools: read, bash, write (no sandbox)`
 
 COMMANDS                                      *debrief-commands*
@@ -298,7 +303,7 @@ filename in its own `DevIcon*` colours when installed. git is
 optional: without it, the default store keys off the current
 directory and relative explicit paths resolve against it. For
 `:Debrief request`, one agent CLI is enough (`opencode`, `claude`,
-`codex`, `copilot`, `gemini`, or `pi`, run headless), or a custom
+`codex`, `copilot`, `antigravity`, `grok`, `kiro`, `qwen`, `goose`, `muse`, or `pi`, run headless), or a custom
 `request.sink`; with no sink, no `agent.tool` set, and no supported
 CLI installed, the prompt goes to the clipboard instead.
 
