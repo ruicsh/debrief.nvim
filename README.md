@@ -169,14 +169,16 @@ Unknown subcommands warn and list the valid ones. Subcommand names complete; aft
 }
 ```
 
-- `steps`: non-empty; each step requires `file` and non-blank `why`. Defaults: `line` 1, `title` `Debrief`. Optional `end_line`; `summary` tops the HUD (max 3 lines). Kept metadata: `timestamp`, `repo`, `branch`, `head`/`HEAD`, `base`.
-- `anchor` (optional, steps and `also`): the code the step points at, as plain text — prompt-generated tours quote one verbatim, trimmed line starting the block, and the parser also accepts a short multi-line snippet. On load the plugin searches the target file for it — exact consecutive lines first, then (for a one-line anchor) a plain substring — and picks the match nearest the hinted `line` when it repeats. A matched anchor replaces `line`, and a hinted `end_line` shifts by the same delta (span preserved, clamped to EOF), so drifted counts land on the quoted code. Matching ignores indentation and spacing runs. Omitted, junk, or unmatched anchors fall back silently to `line`/`end_line` as written; no schema break. Treesitter polish follows anchoring: when the resolved line opens a block declaration (function, method, class, `if`, ...) and a parser is available for the file, `end_line` snaps to the node's end if it was absent or more than 2 lines off — mid-block lines and close, pinned ends are left alone, and files without a parser keep their lines as resolved.
-- `kind: "deleted"`: gone file, never missing; a walk counts it visited but lands nowhere; HUD shows `D` before the filename (`!` = missing).
-- `kind: "renamed"`: `file` is the new path (lines/walking target it; missing if gone), `old_file` the old path; HUD shows `M` and `old -> new`. `"old -> new"` in `file`, or `old_file` alone, also marks it moved.
-- `also`: annex `{file, line?, end_line?, anchor?, kind?, old_file?}` (no `why`), shown under `why`. Step walks stay on the main file; `]f`/`[f` / `:Debrief also-next`/`also-prev` cycle the annex, skipping missing/deleted. Click lands, `<CR>` enters, `y` yanks; missing annex shows `!` and counts in the title total.
-- Paths: current repo root (stored debrief loaded from its own repo), else stored `repo`, else the debrief file's directory; absolute paths as written.
-- Lenient parsing: bare arrays, alias keys (`path`, `lnum`, `renamed_from`, `"deleted": true`, `snippet`/`pattern`/`symbol` for `anchor`, etc.), and numeric-string lines accepted. Lines <1 clamp to 1, `end_line` before `line` clamps to `line`, jumps past EOF clamp to the last line.
-- Malformed debrief: load fails, naming the step/path. Stale branch/head or missing files warn and badge in the HUD, refreshed on `BufEnter`/`FocusGained`. Watched rewrite: invalid warns and keeps the old debrief; valid reloads in place at the current step.
+| Topic | Rules |
+| --- | --- |
+| `steps` | Non-empty; each step requires `file` + non-blank `why`. Defaults `line` 1, `title` `Debrief`; `end_line` optional. `summary` tops the HUD (max 3 lines). Kept metadata: `timestamp`, `repo`, `branch`, `head`/`HEAD`, `base`. |
+| `anchor` | Optional (steps/`also`): plain-text snippet starting the block — prompt tours quote one verbatim, trimmed line; parser accepts short multi-line too. **Resolve:** exact consecutive lines, then (one-line only) substring; nearest to hinted `line` wins, replaces `line`, shifts hinted `end_line` by the same delta (span kept, EOF-clamped). Ignores indentation/spacing. Omitted/junk/unmatched → `line`/`end_line` as written. **Treesitter:** resolved line opens a block (function/method/class/`if`/…) and parser available → `end_line` snaps to node end if absent or >2 lines off; otherwise resolved lines stay. |
+| `kind: "deleted"` | Gone, never missing. Walk: counts visited, lands nowhere. HUD: `D` before filename (`!` = missing). |
+| `kind: "renamed"` | `file` = new path (targeted; missing if gone), `old_file` = old. HUD: `M`, `old -> new`. `"old -> new"` in `file`, or `old_file` alone, also = moved. |
+| `also` | Annex `{file, line?, end_line?, anchor?, kind?, old_file?}` (no `why`), under `why`. Walks stay on main file; `]f`/`[f`, `:Debrief also-next`/`also-prev` cycle annex, skipping missing/deleted. Click lands, `<CR>` enters, `y` yanks. Missing: `!`, counts in title total. |
+| Paths | Against current repo root (stored debrief from its own repo), else stored `repo`, else debrief file's directory. Absolute paths as written. |
+| Parsing | Lenient: bare arrays; aliases `path`, `lnum`, `renamed_from`, `"deleted": true`, `snippet`/`pattern`/`symbol` → `anchor`, …; numeric-string lines. Clamps: <1 → 1, `end_line` < `line` → `line`, past EOF → last line. |
+| Errors / staleness | Malformed → load fails, naming step/path. Stale branch/head, missing files → warn + HUD badge (refreshed on `BufEnter`/`FocusGained`). Watched rewrite: invalid → warn, old kept; valid → reload at current step. |
 
 ## Highlight groups
 
