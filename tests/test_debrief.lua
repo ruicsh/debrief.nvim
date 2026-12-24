@@ -5,6 +5,8 @@ local tour_mod = require("debrief.tour")
 local hud = require("debrief.hud")
 local prompt_mod = require("debrief.prompt")
 local agent_mod = require("debrief.agent")
+-- vim.uv arrived in 0.10; 0.9 exposes the same libuv binding as vim.loop.
+local uv = vim.uv or vim.loop
 
 local checks = 0
 local function eq(actual, expected, msg)
@@ -1736,8 +1738,8 @@ local function main()
       vim.fn.writefile({ "stale" }, clip_tour)
       local clip_bin = fakebin .. "/clipbin"
       vim.fn.mkdir(clip_bin, "p")
-      vim.uv.fs_symlink(assert(vim.fn.exepath("tee")), clip_bin .. "/tee")
-      vim.uv.fs_symlink(assert(vim.fn.exepath("cat")), clip_bin .. "/cat")
+      uv.fs_symlink(assert(vim.fn.exepath("tee")), clip_bin .. "/tee")
+      uv.fs_symlink(assert(vim.fn.exepath("cat")), clip_bin .. "/cat")
       vim.env.PATH = clip_bin
       agent_mod.setup({})
       local clip_delivered
