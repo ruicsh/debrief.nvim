@@ -147,16 +147,23 @@ local function settle_delivery(path, completed, baseline)
     return
   end
   watch_mod.invalidate_content()
-  if watch_mod.reload_if_changed(path) then
+  local reloaded, reload_err = watch_mod.reload_if_changed(path, { quiet = true })
+  if reloaded then
     debug_log("request completed: loaded tour at " .. path)
     pending_prev_watch = nil
     notify("Debrief updated", vim.log.levels.INFO)
     hud.resume()
     hud.open({ focus = true })
   else
-    debug_log("request completed: reload of " .. path .. " failed, restoring previous watch")
+    -- Keep the watch just started on `path`: stopping here would strand a
+    -- fixable tour file unwatched until the next manual load.
+    debug_log("request completed: reload of " .. path .. " failed (" .. tostring(reload_err) .. "), keeping watch")
+    pending_prev_watch = nil
     hud.clear_pending()
-    restore_prev_watch()
+    notify(
+      "Agent finished but the tour at " .. path .. " could not be loaded: " .. tostring(reload_err),
+      vim.log.levels.ERROR
+    )
   end
 end
 

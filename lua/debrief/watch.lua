@@ -79,14 +79,16 @@ end
 ---so a rewrite mid-walkthrough does not restart the tour. False when the
 ---file is unchanged, missing, or no longer parses.
 ---@param path string
+---@param opts? { quiet?: boolean } quiet suppresses the parse-failure warning (the caller reports it)
 ---@return boolean reloaded
-function M.reload_if_changed(path)
+---@return string|nil err why the reload was refused, when it was
+function M.reload_if_changed(path, opts)
   local content = M.read_raw(path)
   if not content then
     if debug_enabled() then
       debug_log("watch reload " .. path .. ": file missing or unreadable")
     end
-    return false
+    return false, "file missing or unreadable"
   end
   if content == watched_content then
     if debug_enabled() then
@@ -99,8 +101,13 @@ function M.reload_if_changed(path)
   end
   local tour, err = tour_mod.read(path, watched_root)
   if not tour then
-    notify("Debrief update ignored: " .. tostring(err), vim.log.levels.WARN)
-    return false
+    if debug_enabled() then
+      debug_log("watch reload " .. path .. ": " .. tostring(err))
+    end
+    if not (opts and opts.quiet) then
+      notify("Debrief update ignored: " .. tostring(err), vim.log.levels.WARN)
+    end
+    return false, err
   end
   watched_content = content
   hud.set_tour(tour, { keep_index = true })

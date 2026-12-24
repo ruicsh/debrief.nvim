@@ -507,6 +507,12 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
   ---@type { name: string, job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean) }
   local state = { name = name, job = 0, timer = nil, finish = finish }
   local log_output = agent_output_logger(name)
+  -- Every refusal above has passed and the agent is about to run: remove
+  -- any stale tour so create-only writers (copilot's apply_patch) can
+  -- create it and existence afterwards means this run wrote it.
+  if tour_path then
+    vim.fn.delete(tour_path)
+  end
   local job = vim.fn.jobstart(argv, {
     cwd = cwd,
     env = job_env,
@@ -663,6 +669,11 @@ function M.deliver(text, done, cwd, tour_path)
 
   if opts.sink then
     debug_log("deliver: custom request sink")
+    -- The sink is this run's writer: remove any stale tour first so
+    -- create-only writers can create it and existence means this run wrote it.
+    if tour_path then
+      vim.fn.delete(tour_path)
+    end
     local ok, ret = pcall(opts.sink, text, finish)
     if not ok then
       finish(false, ret)

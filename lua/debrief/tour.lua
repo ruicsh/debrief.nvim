@@ -778,6 +778,43 @@ function M.parse(data, root, path)
   }
 end
 
+---Escape stray backslashes inside JSON strings (an invalid escape such as
+---`\a` in a Windows path or `\d` in a quoted regex anchor): valid escapes
+---pass through, any other `\x` becomes `\\x`. Only tried after strict
+---decoding fails, so sound JSON never takes this path. Known limits: a
+---stray backslash before a legal escape letter (`C:\bin`) still decodes as
+---the control character, and a trailing `\"` reads as an escaped quote.
+---@param content string
+---@return string
+local function escape_stray_backslashes(content)
+  local valid = '"\\/bfnrtu'
+  local out = {}
+  local in_string = false
+  local i = 1
+  while i <= #content do
+    ---@type string
+    local ch = content:sub(i, i)
+    if in_string and ch == "\\" then
+      local next_ch = content:sub(i + 1, i + 1)
+      if next_ch ~= "" and valid:find(next_ch, 1, true) then
+        table.insert(out, "\\" .. next_ch)
+        i = i + 2
+      else
+        table.insert(out, "\\\\")
+        i = i + 1
+      end
+    elseif ch == '"' then
+      in_string = not in_string
+      table.insert(out, ch)
+      i = i + 1
+    else
+      table.insert(out, ch)
+      i = i + 1
+    end
+  end
+  return table.concat(out)
+end
+
 ---Read and parse the tour at `path`. Step paths resolve against `root` when
 ---given, else the tour's stored `repo`, else the tour file's directory (the
 ---pre-store layout). A missing or malformed file returns an error naming
@@ -794,7 +831,17 @@ function M.read(path, root)
   end
   local content = handle:read("*a")
   handle:close()
-  local ok, data = pcall(vim.fn.json_decode, content or "")
+  local text = content or ""
+  -- Windows writers often prefix a UTF-8 BOM, which json_decode rejects.
+  if text:sub(1, 3) == "\239\187\191" then
+    text = text:sub(4)
+  end
+  local ok, data = pcall(vim.fn.json_decode, text)
+  if not ok then
+    local repaired = escape_stray_backslashes(text)
+    local repaired_ok, repaired_data = pcall(vim.fn.json_decode, repaired)
+    data, ok = repaired_data, repaired_ok
+  end
   if not ok then
     return nil, string.format("debrief at %s is not valid JSON: %s", abs_path, tostring(data))
   end

@@ -61,6 +61,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   agent_mod.setup({ agent = "claude" })
   local perm_tour, perm_delivered, perm_args
   perm_tour = fakebin .. "/tour.json"
+  vim.fn.writefile({ "stale" }, perm_tour)
   perm_delivered = nil
   agent_mod.deliver("x", function(sent_ok)
     perm_delivered = sent_ok
@@ -73,6 +74,7 @@ local function permission_agent_tests(fakebin, fake_agent)
     "claude permissions delivery reports back"
   )
   eq(perm_delivered, true, "claude permissions delivery succeeds")
+  eq(vim.fn.filereadable(perm_tour), 0, "any agent run removes the stale tour first")
   perm_args = table.concat(vim.fn.readfile(fakebin .. "/claude_args_seen.txt"), "\n")
   contains(
     perm_args,
@@ -91,6 +93,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   fake_agent("copilot", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/copilot_args_seen.txt\nexit 0")
   agent_mod.setup({ agent = "copilot" })
   perm_tour = fakebin .. "/tour.json"
+  vim.fn.writefile({ "stale" }, perm_tour)
   perm_delivered = nil
   agent_mod.deliver("x", function(sent_ok)
     perm_delivered = sent_ok
@@ -112,6 +115,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   )
   contains(perm_args, "--add-dir\n" .. fakebin, "copilot gets the tour directory added")
   eq(perm_args:find("--allow-all-tools", 1, true), nil, "copilot runs no allow-all grant")
+  eq(vim.fn.filereadable(perm_tour), 0, "copilot run removes the stale tour so apply_patch can create it")
 
   -- permissions: codex keeps its workspace sandbox and gains the tour
   -- directory as an added writable root.
@@ -171,6 +175,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   -- the path is embedded in a write_file(...) rule, not a cmd placeholder.
   agent_mod.setup({ agent = "antigravity" })
   perm_tour = fakebin .. "/to)ur.json"
+  vim.fn.writefile({ "stale" }, perm_tour)
   perm_delivered = nil
   agent_mod.deliver("x", function(sent_ok, sent_err)
     perm_delivered, perm_args = sent_ok, sent_err
@@ -184,6 +189,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   )
   eq(perm_delivered, false, "antigravity refuses a tour path its settings rules cannot express")
   contains(perm_args or "", "settings rules", "antigravity refusal names the cause")
+  eq(vim.fn.filereadable(perm_tour), 1, "refused delivery keeps the stale tour")
 
   -- permissions: grok runs single-turn (-p) with claude-style allow rules:
   -- read-only git shell, reads, and Edit scoped to the exact tour path;
@@ -1723,6 +1729,26 @@ local function main()
     )
     eq(after_delivered, true, "delivery after stubborn timeout succeeds")
 
+    -- deliver: with no agent CLI the prompt falls back to the clipboard and
+    -- no writer runs, so the stale tour stays for the external agent to replace.
+    do
+      local clip_tour = fakebin .. "/clip-tour.json"
+      vim.fn.writefile({ "stale" }, clip_tour)
+      local clip_bin = fakebin .. "/clipbin"
+      vim.fn.mkdir(clip_bin, "p")
+      vim.uv.fs_symlink(assert(vim.fn.exepath("tee")), clip_bin .. "/tee")
+      vim.uv.fs_symlink(assert(vim.fn.exepath("cat")), clip_bin .. "/cat")
+      vim.env.PATH = clip_bin
+      agent_mod.setup({})
+      local clip_delivered
+      agent_mod.deliver("x", function(sent_ok)
+        clip_delivered = sent_ok
+      end, fakebin, clip_tour)
+      vim.env.PATH = fakebin .. ":" .. fake_orig_path
+      eq(clip_delivered, true, "clipboard fallback reports success")
+      eq(vim.fn.filereadable(clip_tour), 1, "clipboard fallback keeps the stale tour")
+    end
+
     -- deliver/request: a successful run is silent, reports completion (the
     -- tour file exists by then), and still hands off to watch.
     fake_agent("opencode", "#!/bin/sh\ncat > " .. fake_seen .. "\nprintf 'agent output\\n'\nexit 0")
@@ -2669,6 +2695,45 @@ local function main()
   eq(sink_loaded_plain, true, "sink that wrote before done(true) still loads its tour")
   eq(pending_visible(), false, "plain-done sink hides the waiting modal")
   ar._command({ "close" })
+
+  -- a completed sink whose tour does not parse: the error surfaces, pending
+  -- clears, and the watch stays on the file so fixing it loads the tour.
+  do
+    local settle_notices = {}
+    local settle_prev_notify = vim.notify
+    vim.notify = function(msg)
+      table.insert(settle_notices, msg)
+    end
+    ar.setup({
+      path = dir .. "/.debrief.json",
+      request = {
+        sink = function(_, done)
+          vim.fn.writefile({ "not json" }, dir .. "/.debrief.json")
+          done(true, nil, true)
+        end,
+      },
+    })
+    ar.request()
+    vim.notify = settle_prev_notify
+    eq(pending_visible(), false, "unparseable completed tour clears the waiting modal")
+    eq(ar.tour(), nil, "unparseable completed tour loads nothing")
+    contains(table.concat(settle_notices, "\n"), "could not be loaded", "unparseable completed tour says why")
+    local ignored_count = 0
+    for _ in table.concat(settle_notices, "\n"):gmatch("update ignored") do
+      ignored_count = ignored_count + 1
+    end
+    eq(ignored_count, 0, "failed settle does not also warn the update was ignored")
+    vim.fn.delete(dir .. "/.debrief.json")
+    local _, missing_err = require("debrief.watch").reload_if_changed(dir .. "/.debrief.json")
+    contains(missing_err or "", "missing", "watch reload names a missing file")
+    write_tour("Recovered tour")
+    local recovered = vim.wait(3000, function()
+      local current_tour = ar.tour()
+      return current_tour ~= nil and current_tour.title == "Recovered tour"
+    end, 50)
+    eq(recovered, true, "watch kept after a failed reload loads the fixed tour")
+  end
+  ar._command({ "close" })
   write_tour("Round two")
 
   -- Direct-agent tests spawn POSIX shell-script fakes; off Windows only,
@@ -3134,6 +3199,24 @@ local function main()
   local overridden = assert(tour_mod.read(store_dir .. "/tour.json", dir .. "-elsewhere"))
   local overridden_step = assert(overridden.steps[1])
   eq(overridden_step.abs_path, dir .. "-elsewhere/a.ts", "explicit read root wins over the stored repo")
+
+  -- read: a UTF-8 BOM (Windows writers) is stripped before decoding, and
+  -- stray single backslashes in strings (Windows paths, regex anchors)
+  -- are escaped on a retry instead of rejecting the whole tour.
+  do
+    vim.fn.writefile({
+      "\239\187\191" .. vim.fn.json_encode({ steps = { { file = "a.ts", line = 1, why = "BOM tour." } } }),
+    }, store_dir .. "/bom.json")
+    local bom_tour = assert(tour_mod.read(store_dir .. "/bom.json", dir))
+    eq(assert(bom_tour.steps[1]).why, "BOM tour.", "read strips a UTF-8 BOM")
+    vim.fn.writefile({
+      '{"steps":[{"file":"a.ts","line":1,"why":"see src\\app and \\d+ flags"}]}',
+    }, store_dir .. "/stray.json")
+    local stray_tour = assert(tour_mod.read(store_dir .. "/stray.json", dir))
+    local stray_why = assert(stray_tour.steps[1]).why
+    contains(stray_why, "src\\app", "read escapes a stray backslash in a Windows path")
+    contains(stray_why, "\\d+", "read escapes a stray backslash in a regex anchor")
+  end
   vim.fn.delete(store_dir, "rf")
 
   -- git is optional: with no git in PATH, lookups degrade instead of throwing.
