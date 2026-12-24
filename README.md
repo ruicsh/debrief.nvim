@@ -28,7 +28,7 @@ No global keymaps are installed; add your own via `keys` as above. The HUD gets 
 
 ## Usage
 
-1. **Ask.** `:Debrief request` prompts the agent to inspect the diff (the prompt bakes in a line-numbered `-U3` diff when git can produce one, lockfiles excluded — they are named in their own excluded section instead, so lockfile churn neither eats the diff cap nor trips the oversized-diff skip, and the agent is told not to inspect them; the agent quotes an `anchor` line from the diff and takes approximate `line`/`end_line` from the hunk headers or the numbered diff — no extra reads just to verify counts — and the viewer resolves each anchor on load) and write the debrief to this repository-and-branch's store file under `stdpath("data")/debrief/` (one waypoint per logical change — aim 15 steps or fewer, folding mechanical companions into the steps they support as `also` annex entries — each step quoting an `anchor` snippet of the code it points at, so line drift cannot strand a waypoint). Debriefs are stored per branch, so switching branches never overwrites or squashes another branch's debrief. Delivery: `request.sink` if set, else the first installed agent CLI (headless, in the background), else the clipboard. The HUD shows a waiting spinner until the debrief arrives, then loads it.
+1. **Ask.** `:Debrief request` prompts the agent to inspect the diff (the prompt bakes in a line-numbered `-U3` diff when git can produce one, lockfiles excluded — they are named in their own excluded section instead, so lockfile churn neither eats the diff cap nor trips the oversized-diff skip, and the agent is told not to inspect them; the agent quotes an `anchor` line from the diff and takes approximate `line`/`end_line` from the hunk headers or the numbered diff — no extra reads just to verify counts — and the viewer resolves each anchor on load) and write the debrief to this repository-and-branch's store file under `stdpath("data")/debrief/` (one waypoint per logical change — aim 15 steps or fewer, folding mechanical companions into the steps they support as `also` annex entries — each step quoting an `anchor` snippet of the code it points at, so line drift cannot strand a waypoint). Debriefs are stored per branch, so switching branches never overwrites or squashes another branch's debrief. Delivery: `request.sink` if set, else the first installed adapter with verified scoped grants (headless, in the background), else the clipboard. The HUD shows a waiting spinner until the debrief arrives, then loads it.
 2. **Walk.** `:Debrief load` (or just `:Debrief`) loads the debrief, jumps to step 1, and watches the file for rewrites. `]t` / `[t` step through it (wrapping); closing the HUD keeps the debrief and step.
 
 If your agent runs outside Neovim, put this in `AGENTS.md` / `CLAUDE.md` instead of step 1:
@@ -92,21 +92,21 @@ opts = {
 
 ### Supported agents
 
-`:Debrief request` spawns one of these CLIs headless in a fresh session. With `agent.tool` unset, the first installed wins, in table order; pin one by setting `agent.tool`. The scope column is the permission grant the adapter runs with, as also named in `:checkhealth`.
+`:Debrief request` spawns one of these CLIs headless in a fresh session. With `agent.tool` unset, only adapters marked with verified scoped grants participate in auto-detection; pin an explicitly supported adapter by setting `agent.tool`. Explicit unverified adapters are warned in `:checkhealth`. The scope column is the permission grant the adapter runs with, as also named in `:checkhealth`.
 
-| Agent       | `agent.tool`    | Permission scope                                                        |
-| ----------- | --------------- | ----------------------------------------------------------------------- |
-| Antigravity | `"antigravity"` | `accept-edits (no sandbox): edits, git diff/status`                     |
-| Claude Code | `"claude"`      | `tools: git diff/status, Read, Edit(tour file)`                         |
-| Codex       | `"codex"`       | `sandbox workspace-write + tour dir`                                    |
-| Copilot     | `"copilot"`     | `tools: git diff/status shell, read, write(tour file), no builtin MCPs` |
-| Grok        | `"grok"`        | `tools: git diff/status, Read, Edit(tour file)`                         |
-| Goose       | `"goose"`       | `smart_approve: developer extension (shell+files, no sandbox)`          |
-| Kiro        | `"kiro"`        | `trusted read/write tools, default git shell (no path scope)`           |
-| Muse        | `"muse"`        | `exec: approvals disabled, sandbox on (no path scope)`                  |
-| OpenCode    | `"opencode"`    | `permissions: git diff/status, read, write(tour file) only`             |
-| Pi          | `"pi"`          | `tools: read, bash, write (no sandbox)`                                 |
-| Qwen        | `"qwen"`        | `tools: git diff/status, Read, Edit(tour file)`                         |
+| Agent       | `agent.tool`    | Permission scope                                                                    |
+| ----------- | --------------- | ----------------------------------------------------------------------------------- |
+| Antigravity | `"antigravity"` | `accept-edits (no sandbox): edits, git diff/status`                                 |
+| Claude Code | `"claude"`      | `tools: git diff/status, Read(repo), Edit(tour file)`                               |
+| Codex       | `"codex"`       | `sandbox workspace-write + tour dir`                                                |
+| Copilot     | `"copilot"`     | `tools: git diff/status shell, read, write(tour file), no builtin MCPs; unverified` |
+| Grok        | `"grok"`        | `tools: git diff/status, Read(repo), Edit(tour file); unverified`                   |
+| Goose       | `"goose"`       | `smart_approve: developer extension (shell+files, no sandbox)`                      |
+| Kiro        | `"kiro"`        | `trusted read/write tools, default git shell (no path scope)`                       |
+| Muse        | `"muse"`        | `exec: approvals disabled, sandbox on (no path scope)`                              |
+| OpenCode    | `"opencode"`    | `permissions: git diff/status, read, write(tour file) only`                         |
+| Pi          | `"pi"`          | `tools: read, bash, write (no sandbox)`                                             |
+| Qwen        | `"qwen"`        | `tools: git diff/status, Read(repo), Edit(tour file); unverified`                   |
 
 ## Commands
 

@@ -143,6 +143,14 @@ function M.validate(opts)
     notify("debrief option sidekick is deprecated; use agent.tool", vim.log.levels.WARN)
   end
   out.sidekick = check_agent_opts(out.sidekick, "sidekick")
+  if out.sidekick ~= nil then
+    out.agent = out.agent or {}
+    for _, field in ipairs({ "tool", "model", "timeout" }) do
+      if out.agent[field] == nil then
+        out.agent[field] = out.sidekick[field]
+      end
+    end
+  end
   if out.request ~= nil then
     if type(out.request) ~= "table" then
       notify(string.format("debrief option request must be a table, got %s", type(out.request)), vim.log.levels.WARN)

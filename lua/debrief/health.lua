@@ -64,14 +64,41 @@ local function agent_check(out)
     local cmd = agent_mod.agent_cmd(name)
     local scope = agent_mod.agent_scope(name)
     if cmd and vim.fn.executable(cmd) == 1 then
-      out.ok(string.format("direct agent adapter: %s (%s)%s", name, cmd, scope and (" — " .. scope) or ""))
+      local adapter = agent_mod._adapter(name)
+      if adapter and adapter.auto_safe then
+        out.ok(string.format("direct agent adapter: %s (%s)%s", name, cmd, scope and (" — " .. scope) or ""))
+      else
+        out.warn(
+          string.format(
+            "explicit agent adapter (permission scope unverified): %s (%s)%s",
+            name,
+            cmd,
+            scope and (" — " .. scope) or ""
+          )
+        )
+      end
     else
       out.warn(string.format("agent CLI %q (%s) not found in PATH", name, cmd or "?"))
     end
   else
-    out.info(
-      "no supported agent CLI found (opencode, claude, codex, copilot, antigravity, grok, kiro, qwen, goose, muse, pi); :Debrief request copies the prompt to the clipboard"
-    )
+    local installed = {}
+    for _, candidate in ipairs(agent_mod.adapter_names()) do
+      local adapter = agent_mod._adapter(candidate)
+      if adapter and not adapter.auto_safe and vim.fn.executable(adapter.cmd[1]) == 1 then
+        table.insert(installed, candidate)
+      end
+    end
+    if #installed > 0 then
+      out.warn(
+        "no auto-safe agent CLI found; explicit-only adapter(s) installed ("
+          .. table.concat(installed, ", ")
+          .. ") — pin one with agent.tool; :Debrief request copies the prompt to the clipboard until then"
+      )
+    else
+      out.info(
+        "no supported agent CLI found (opencode, claude, codex, copilot, antigravity, grok, kiro, qwen, goose, muse, pi); :Debrief request copies the prompt to the clipboard"
+      )
+    end
   end
 end
 

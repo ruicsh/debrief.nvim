@@ -10,6 +10,7 @@ local uv = vim.uv or vim.loop
 ---@field stdin boolean
 ---@field model_flag string
 ---@field scope string permission scope, named in health
+---@field auto_safe boolean explicit-only adapters have unverified or unscoped grants
 ---@field tour_dir_flag? string flag that also grants the tour file's directory
 ---@field permission_env? fun(tour_path: string?): table<string, string> env permission layer (opencode)
 ---@field settings? fun(tour_path: string?): string per-run permissions JSON for `--settings` (antigravity)
@@ -114,11 +115,12 @@ local adapters = {
       "{prompt}",
       "{model}",
       "--allowedTools",
-      "Bash(git diff *),Bash(git status *),Read,Edit({tour_path})",
+      "Bash(git diff *),Bash(git status *),Read({read_root}/**),Edit({tour_path})",
     },
     stdin = false,
     model_flag = "--model",
-    scope = "tools: git diff/status, Read, Edit(tour file)",
+    scope = "tools: git diff/status, Read(repository), Edit(tour file)",
+    auto_safe = true,
   },
   codex = {
     cmd = { "codex", "exec", "{model}", "--sandbox", "workspace-write", "--skip-git-repo-check", "-" },
@@ -126,6 +128,7 @@ local adapters = {
     model_flag = "--model",
     scope = "sandbox workspace-write + tour dir",
     tour_dir_flag = "--add-dir",
+    auto_safe = true,
   },
   -- --disable-builtin-mcps: --available-tools already excludes every MCP
   -- tool, so builtin MCP startup is pure unused work before the first
@@ -146,6 +149,7 @@ local adapters = {
     model_flag = "--model",
     scope = "tools: git diff/status shell, read, write(tour file), no builtin MCPs",
     tour_dir_flag = "--add-dir",
+    auto_safe = false,
   },
   antigravity = {
     cmd = { "agy", "-p", "{prompt}", "{model}", "--mode", "accept-edits" },
@@ -155,6 +159,7 @@ local adapters = {
     tour_dir_flag = "--add-dir",
     settings = antigravity_settings,
     settings_flag = "--settings",
+    auto_safe = false,
   },
   opencode = {
     cmd = { "opencode", "run", "{model}" },
@@ -162,6 +167,7 @@ local adapters = {
     model_flag = "--model",
     scope = "permissions: git diff/status, read, write(tour file) only",
     permission_env = opencode_env,
+    auto_safe = true,
   },
   grok = {
     cmd = {
@@ -170,12 +176,13 @@ local adapters = {
       "{prompt}",
       "{model}",
       "--allowedTools",
-      "Bash(git diff *),Bash(git status *),Read,Edit({tour_path})",
+      "Bash(git diff *),Bash(git status *),Read({read_root}/**),Edit({tour_path})",
     },
     stdin = false,
     model_flag = "--model",
-    scope = "tools: git diff/status, Read, Edit(tour file)",
+    scope = "tools: git diff/status, Read(repository), Edit(tour file); unverified",
     tour_dir_flag = "--add-dir",
+    auto_safe = false,
   },
   kiro = {
     cmd = {
@@ -189,6 +196,7 @@ local adapters = {
     stdin = false,
     model_flag = "--model",
     scope = "trusted read/write tools, default git shell (no path scope)",
+    auto_safe = false,
   },
   qwen = {
     cmd = {
@@ -202,14 +210,15 @@ local adapters = {
       "--allowed-tools",
       "Bash(git status *)",
       "--allowed-tools",
-      "Read",
+      "Read({read_root}/**)",
       "--allowed-tools",
       "Edit(/{tour_path})",
     },
     stdin = false,
     model_flag = "--model",
-    scope = "tools: git diff/status, Read, Edit(tour file)",
+    scope = "tools: git diff/status, Read(repository), Edit(tour file); unverified",
     tour_dir_flag = "--include-directories",
+    auto_safe = false,
   },
   goose = {
     cmd = {
@@ -229,12 +238,14 @@ local adapters = {
     permission_env = function()
       return { GOOSE_MODE = "smart_approve" }
     end,
+    auto_safe = false,
   },
   muse = {
     cmd = { "muse", "exec", "{prompt}", "{model}", "--disable-approval" },
     stdin = false,
     model_flag = "--model",
     scope = "exec: approvals disabled, sandbox on (no path scope)",
+    auto_safe = false,
   },
   pi = {
     cmd = {
@@ -251,6 +262,7 @@ local adapters = {
     stdin = false,
     model_flag = "--model",
     scope = "tools: read, bash, write (no sandbox)",
+    auto_safe = false,
   },
 }
 
@@ -309,10 +321,11 @@ function M.has_sink()
   return opts.sink ~= nil
 end
 
----The configured agent adapter, or the first installed one (in
+---The configured agent adapter, or the first installed auto-safe one (in
 ---`adapter_order`) when none is configured. Nil with an error string when
 ---the configured name is not a supported adapter; nil without one when no
----supported CLI is installed at all.
+---auto-safe CLI is installed at all (explicit-only adapters still run when
+---named).
 ---@return string|nil name
 ---@return string|nil err
 function M.resolve_agent()
@@ -325,7 +338,7 @@ function M.resolve_agent()
   end
   for _, name in ipairs(adapter_order) do
     local adapter = adapters[name]
-    if vim.fn.executable(adapter.cmd[1]) == 1 then
+    if adapter.auto_safe and vim.fn.executable(adapter.cmd[1]) == 1 then
       return name
     end
   end
@@ -336,7 +349,7 @@ end
 ---@param name string
 ---@return string|nil
 function M.agent_cmd(name)
-  local adapter = rawget(adapters, name)
+  local adapter = M._adapter(name)
   if adapter then
     return adapter.cmd[1]
   end
@@ -348,11 +361,27 @@ end
 ---@param name string
 ---@return string|nil
 function M.agent_scope(name)
-  local adapter = rawget(adapters, name)
+  local adapter = M._adapter(name)
   if adapter then
     return adapter.scope
   end
   return nil
+end
+
+---@param name string
+---@return DebriefAgentAdapter|nil
+function M._adapter(name)
+  return rawget(adapters, name)
+end
+
+---Adapter names in auto-detection order, for health reporting.
+---@return string[]
+function M.adapter_names()
+  local names = {}
+  for _, name in ipairs(adapter_order) do
+    table.insert(names, name)
+  end
+  return names
 end
 
 ---One agent-output echo for `:messages`, in debug mode only: lines past
@@ -423,6 +452,74 @@ local function subst_tour_path(part, tour_path)
   return part
 end
 
+---Scope read-only CLI patterns to the repository root.
+---@param part string
+---@param read_root string
+---@return string
+local function subst_read_root(part, read_root)
+  if not part:find("{read_root}", 1, true) then
+    return part
+  end
+  return (part:gsub("{read_root}", function()
+    return read_root
+  end))
+end
+
+---@param tour_path string
+---@return string|nil
+local function backup_tour(tour_path)
+  local backup_path = tour_path .. ".debrief-backup"
+  if vim.fn.filereadable(tour_path) ~= 1 then
+    vim.fn.delete(backup_path)
+    return nil
+  end
+  vim.fn.delete(backup_path)
+  if vim.fn.rename(tour_path, backup_path) ~= 0 then
+    return nil
+  end
+  return backup_path
+end
+
+---@param tour_path string
+---@return string|nil
+local function copy_tour(tour_path)
+  if vim.fn.filereadable(tour_path) ~= 1 then
+    return nil
+  end
+  local handle = io.open(tour_path, "rb")
+  if not handle then
+    return nil
+  end
+  local content = handle:read("*a")
+  handle:close()
+  local backup_path = tour_path .. ".debrief-backup"
+  vim.fn.delete(backup_path)
+  local output = io.open(backup_path, "wb")
+  if not output then
+    return nil
+  end
+  output:write(content or "")
+  output:close()
+  return backup_path
+end
+
+---@param tour_path string
+---@return boolean restored
+function M.restore_tour_backup(tour_path)
+  local backup_path = tour_path .. ".debrief-backup"
+  if vim.fn.filereadable(backup_path) ~= 1 then
+    return false
+  end
+  vim.fn.delete(tour_path)
+  local renamed = vim.fn.rename(backup_path, tour_path)
+  return renamed == 0
+end
+
+---@param tour_path string
+function M.clear_tour_backup(tour_path)
+  vim.fn.delete(tour_path .. ".debrief-backup")
+end
+
 ---Run one headless agent session for `text` in `cwd` and report through
 ---`finish` when it exits: exit 0 is delivery (`completed`, the tour file is
 ---already written by then), anything else is a failure naming the code and
@@ -458,6 +555,14 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
     finish(false, string.format("%s tour path cannot be expressed in its settings rules: %s", name, tour_path))
     return
   end
+  if cwd and cwd:find("[,()*?%[%]]") then
+    for _, part in ipairs(adapter.cmd) do
+      if part:find("{read_root}", 1, true) then
+        finish(false, string.format("%s repository path cannot be expressed in its read pattern: %s", name, cwd))
+        return
+      end
+    end
+  end
   local argv = {}
   -- The same argv for the debug log, with the (huge) prompt redacted.
   local display_argv = {}
@@ -475,7 +580,9 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
         table.insert(display_argv, opts.model)
       end
     else
-      table.insert(argv, subst_tour_path(part, tour_path))
+      local substituted = subst_read_root(part, cwd)
+      substituted = subst_tour_path(substituted, tour_path)
+      table.insert(argv, substituted)
       table.insert(display_argv, part)
     end
   end
@@ -512,12 +619,30 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
   ---@type { name: string, job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean) }
   local state = { name = name, job = 0, timer = nil, finish = finish }
   local log_output = agent_output_logger(name)
-  -- Every refusal above has passed and the agent is about to run: remove
+  -- Every refusal above has passed and the agent is about to run: move
   -- any stale tour so create-only writers (copilot's apply_patch) can
   -- create it and existence afterwards means this run wrote it.
+  -- Keep the previous tour intact until success is proved. Moving it aside
+  -- lets create-only writers create the new tour while failures can restore
+  -- the previous file.
+  local backup_path
   if tour_path then
-    vim.fn.delete(tour_path)
+    backup_path = backup_tour(tour_path)
   end
+  local settled_finish = finish
+  if tour_path and backup_path then
+    settled_finish = function(ok, err, completed)
+      if not ok then
+        M.restore_tour_backup(tour_path)
+      elseif vim.fn.filereadable(tour_path) ~= 1 then
+        M.restore_tour_backup(tour_path)
+        finish(false, "agent finished but wrote no debrief at " .. tour_path)
+        return
+      end
+      finish(ok, err, completed)
+    end
+  end
+  state.finish = settled_finish
   local job = vim.fn.jobstart(argv, {
     cwd = cwd,
     env = job_env,
@@ -553,7 +678,7 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
         active_agent = nil
       end
       if code == 0 then
-        finish(true, nil, true)
+        settled_finish(true, nil, true)
       else
         local err = string.format("%s exited with code %d", name, code)
         if #stderr_lines > 0 then
@@ -563,13 +688,13 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
           end
           err = err .. ": " .. table.concat(tail, " | ")
         end
-        finish(false, err)
+        settled_finish(false, err)
       end
     end,
   })
   if type(job) ~= "number" or job <= 0 then
     debug_log("agent " .. name .. ": failed to start (job=" .. tostring(job) .. ")")
-    finish(false, "failed to start agent CLI: " .. name)
+    settled_finish(false, "failed to start agent CLI: " .. name)
     return
   end
   state.job = job
@@ -607,7 +732,7 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
         if debug_enabled() then
           debug_log(string.format("agent %s timed out after %ss; killing job %d", name, tostring(seconds), job))
         end
-        finish(false, string.format("%s timed out after %ss", name, tostring(seconds)))
+        settled_finish(false, string.format("%s timed out after %ss", name, tostring(seconds)))
         pcall(vim.fn.jobstop, job)
       end)
     end)
@@ -617,7 +742,7 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
     pcall(vim.fn.chanclose, job, "stdin")
     if not ok_send then
       debug_log("agent " .. name .. ": failed to send the prompt on stdin")
-      finish(false, "failed to send the prompt to " .. name)
+      settled_finish(false, "failed to send the prompt to " .. name)
     end
   else
     -- A job's stdin is an open pipe by default; close it so a CLI that
@@ -674,16 +799,42 @@ function M.deliver(text, done, cwd, tour_path)
 
   if opts.sink then
     debug_log("deliver: custom request sink")
-    -- The sink is this run's writer: remove any stale tour first so
-    -- create-only writers can create it and existence means this run wrote it.
+    local backup_path
+    local baseline
     if tour_path then
-      vim.fn.delete(tour_path)
+      backup_path = copy_tour(tour_path)
+      local handle = io.open(tour_path, "rb")
+      if handle then
+        baseline = handle:read("*a")
+        handle:close()
+      end
     end
-    local ok, ret = pcall(opts.sink, text, finish)
+    local sink_finish = finish
+    if tour_path and backup_path then
+      sink_finish = function(ok, err, completed)
+        if ok == false then
+          M.restore_tour_backup(tour_path)
+        elseif completed then
+          local handle = io.open(tour_path, "rb")
+          local content
+          if handle then
+            content = handle:read("*a")
+            handle:close()
+          end
+          if content == nil or content == baseline then
+            M.restore_tour_backup(tour_path)
+            finish(false, "sink finished but wrote no debrief at " .. tour_path)
+            return
+          end
+        end
+        finish(ok, err, completed)
+      end
+    end
+    local ok, ret = pcall(opts.sink, text, sink_finish)
     if not ok then
-      finish(false, ret)
+      sink_finish(false, ret)
     elseif not finished and ret == false then
-      finish(false, "sink returned false without calling done")
+      sink_finish(false, "sink returned false without calling done")
     end
     return
   end

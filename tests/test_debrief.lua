@@ -54,12 +54,35 @@ end
 ---@param fakebin string
 ---@param fake_agent fun(name: string, body: string)
 local function permission_agent_tests(fakebin, fake_agent)
+  -- Permission fakes write a replacement tour before exiting 0, so a
+  -- successful run's tour lands at perm_tour (in fakebin, the deliver cwd).
+  ---@type table<string, boolean|nil>
+  local permission_names = {
+    opencode = true,
+    claude = true,
+    copilot = true,
+    codex = true,
+    agy = true,
+    grok = true,
+    ["kiro-cli"] = true,
+    qwen = true,
+    goose = true,
+    muse = true,
+  }
+  local function permission_fake_agent(name, body)
+    if permission_names[name] then
+      body =
+        body:gsub("exit 0", 'printf \'%%s\\n\' \'{"title":"ok","steps":[]}\' > "' .. fakebin .. '/tour.json"\nexit 0')
+    end
+    fake_agent(name, body)
+  end
+
   -- permissions: claude gets git diff/status only and its file edits
   -- scoped to the exact tour path handed to deliver. The prompt must
   -- precede --allowedTools (a following prompt is read as a flag value
   -- on claude-code 2.1.x), and the scoping rule is Edit(path): a
   -- Write(path) rule matches no file permission check there.
-  fake_agent("claude", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/claude_args_seen.txt\nexit 0")
+  permission_fake_agent("claude", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/claude_args_seen.txt\nexit 0")
   agent_mod.setup({ agent = "claude" })
   local perm_tour, perm_delivered, perm_args
   perm_tour = fakebin .. "/tour.json"
@@ -76,11 +99,11 @@ local function permission_agent_tests(fakebin, fake_agent)
     "claude permissions delivery reports back"
   )
   eq(perm_delivered, true, "claude permissions delivery succeeds")
-  eq(vim.fn.filereadable(perm_tour), 0, "any agent run removes the stale tour first")
+  eq(vim.fn.filereadable(perm_tour), 1, "successful claude run writes a replacement tour")
   perm_args = table.concat(vim.fn.readfile(fakebin .. "/claude_args_seen.txt"), "\n")
   contains(
     perm_args,
-    "Bash(git diff *),Bash(git status *),Read,Edit(" .. perm_tour .. ")",
+    "Bash(git diff *),Bash(git status *),Read(" .. fakebin .. "/**),Edit(" .. perm_tour .. ")",
     "claude tools allow read-only git and Edit at the tour path only"
   )
   eq(perm_args:find(",Edit,", 1, true), nil, "claude gets no unscoped Edit tool")
@@ -92,7 +115,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   -- tool is apply_patch, but the permission kind that governs it is
   -- write(path) — an apply_patch rule matches nothing (verified against
   -- copilot 1.0.129) — so the tour write stays scoped by exact path.
-  fake_agent("copilot", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/copilot_args_seen.txt\nexit 0")
+  permission_fake_agent("copilot", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/copilot_args_seen.txt\nexit 0")
   agent_mod.setup({ agent = "copilot" })
   perm_tour = fakebin .. "/tour.json"
   vim.fn.writefile({ "stale" }, perm_tour)
@@ -118,11 +141,11 @@ local function permission_agent_tests(fakebin, fake_agent)
   )
   contains(perm_args, "--add-dir\n" .. fakebin, "copilot gets the tour directory added")
   eq(perm_args:find("--allow-all-tools", 1, true), nil, "copilot runs no allow-all grant")
-  eq(vim.fn.filereadable(perm_tour), 0, "copilot run removes the stale tour so apply_patch can create it")
+  eq(vim.fn.filereadable(perm_tour), 1, "successful copilot run writes a replacement tour")
 
   -- permissions: codex keeps its workspace sandbox and gains the tour
   -- directory as an added writable root.
-  fake_agent(
+  permission_fake_agent(
     "codex",
     "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/codex_args_seen.txt\nexit 0"
   )
@@ -149,7 +172,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   -- write, and the tour directory joins the workspace via --add-dir.
   -- A wildcard write deny would also block the tour allow (deny rules
   -- outrank allow rules wholesale on agy; verified empirically).
-  fake_agent("agy", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/agy_args_seen.txt\nexit 0")
+  permission_fake_agent("agy", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/agy_args_seen.txt\nexit 0")
   agent_mod.setup({ agent = "antigravity" })
   perm_tour = fakebin .. "/tour.json"
   perm_delivered = nil
@@ -198,7 +221,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   -- read-only git shell, reads, and Edit scoped to the exact tour path;
   -- the tour directory joins the workspace via --add-dir. The prompt
   -- precedes the rules so it cannot be swallowed as a flag value.
-  fake_agent("grok", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/grok_args_seen.txt\nexit 0")
+  permission_fake_agent("grok", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/grok_args_seen.txt\nexit 0")
   agent_mod.setup({ agent = "grok" })
   perm_tour = fakebin .. "/tour.json"
   perm_delivered = nil
@@ -217,7 +240,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   contains(perm_args, "-p\nx\n--allowedTools", "grok prompt precedes --allowedTools")
   contains(
     perm_args,
-    "Bash(git diff *),Bash(git status *),Read,Edit(" .. perm_tour .. ")",
+    "Bash(git diff *),Bash(git status *),Read(" .. fakebin .. "/**),Edit(" .. perm_tour .. ")",
     "grok tools allow read-only git and Edit at the tour path only"
   )
   contains(perm_args, "--add-dir\n" .. fakebin, "grok adds the tour directory to the workspace")
@@ -228,7 +251,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   -- tools trusted (no trust-all-tools); git shell rides kiro's default
   -- read-only allowances, since --trust-tools is tool-scoped, not
   -- path-scoped (verified from kiro-cli help; no login to test runs).
-  fake_agent("kiro-cli", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/kiro_args_seen.txt\nexit 0")
+  permission_fake_agent("kiro-cli", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/kiro_args_seen.txt\nexit 0")
   agent_mod.setup({ agent = "kiro" })
   perm_tour = fakebin .. "/tour.json"
   perm_delivered = nil
@@ -253,7 +276,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   -- shell/edit/write tools are excluded unless an allow rule keeps them
   -- available: git-only Bash rules plus Read plus a path-scoped Edit
   -- rule (Edit covers write_file; // is qwen's absolute-path prefix).
-  fake_agent("qwen", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/qwen_args_seen.txt\nexit 0")
+  permission_fake_agent("qwen", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/qwen_args_seen.txt\nexit 0")
   agent_mod.setup({ agent = "qwen" })
   perm_tour = fakebin .. "/tour.json"
   perm_delivered = nil
@@ -281,7 +304,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   -- extension (no profile extensions) and GOOSE_MODE pinned to
   -- smart_approve via the env layer, overriding goose's approve-everything
   -- auto default; shell/file tools stay unscoped (no sandbox).
-  fake_agent(
+  permission_fake_agent(
     "goose",
     "#!/bin/sh\nprintf '%s\\n' \"$@\" > "
       .. fakebin
@@ -317,7 +340,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   -- permissions: muse runs one headless prompt (`exec`) with tool
   --approval prompts disabled but the OS sandbox left on (no --yolo,
   -- which would disable both); writes stay unscoped by path.
-  fake_agent("muse", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/muse_args_seen.txt\nexit 0")
+  permission_fake_agent("muse", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/muse_args_seen.txt\nexit 0")
   agent_mod.setup({ agent = "muse" })
   perm_tour = fakebin .. "/tour.json"
   perm_delivered = nil
@@ -355,9 +378,52 @@ local function permission_agent_tests(fakebin, fake_agent)
   eq(perm_delivered, false, "claude refuses a tour path its Write pattern cannot express")
   contains(perm_args or "", "cannot be expressed", "claude refusal names the cause")
 
+  -- data-loss: a direct agent failure restores the previous tour instead
+  -- of deleting it, while a success with no written tour also restores it.
+  permission_fake_agent("claude", "#!/bin/sh\nexit 1")
+  agent_mod.setup({ agent = "claude" })
+  perm_tour = fakebin .. "/failure-tour.json"
+  vim.fn.writefile({ "previous" }, perm_tour)
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok)
+    perm_delivered = sent_ok
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "failed agent delivery reports back"
+  )
+  eq(perm_delivered, false, "failed agent delivery is unsuccessful")
+  eq(vim.fn.filereadable(perm_tour), 1, "failed agent restores the previous tour")
+  eq(vim.fn.readfile(perm_tour)[1], "previous", "failed agent restores the previous tour content")
+
+  -- data-loss, success half: an agent exiting 0 without writing the tour
+  -- at perm_tour also restores the previous tour (and reports failure).
+  permission_fake_agent("claude", "#!/bin/sh\nexit 0")
+  agent_mod.setup({ agent = "claude" })
+  perm_tour = fakebin .. "/nowrite-tour.json"
+  vim.fn.writefile({ "previous" }, perm_tour)
+  perm_delivered = nil
+  agent_mod.deliver("x", function(sent_ok)
+    perm_delivered = sent_ok
+  end, fakebin, perm_tour)
+  eq(
+    vim.wait(3000, function()
+      return perm_delivered ~= nil
+    end, 50),
+    true,
+    "no-write agent delivery reports back"
+  )
+  eq(perm_delivered, false, "agent that wrote no tour is unsuccessful")
+  eq(vim.fn.filereadable(perm_tour), 1, "no-write agent restores the previous tour")
+  eq(vim.fn.readfile(perm_tour)[1], "previous", "no-write agent restores the previous tour content")
+
   -- permissions: with no tour path, the scoped pattern falls back to the
   -- bare tool name for the tour rule only; sibling Bash(git ...) groups
   -- in the same element stay intact (never collapse to a bare Bash grant).
+  permission_fake_agent("claude", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. fakebin .. "/claude_args_seen.txt\nexit 0")
   agent_mod.setup({ agent = "claude" })
   perm_delivered = nil
   agent_mod.deliver("x", function(sent_ok)
@@ -372,13 +438,17 @@ local function permission_agent_tests(fakebin, fake_agent)
   )
   eq(perm_delivered, true, "claude nil-tour delivery succeeds")
   perm_args = table.concat(vim.fn.readfile(fakebin .. "/claude_args_seen.txt"), "\n")
-  contains(perm_args, "Bash(git diff *),Bash(git status *),Read,Edit", "claude nil tour path drops only the tour group")
+  contains(
+    perm_args,
+    "Bash(git diff *),Bash(git status *),Read(" .. fakebin .. "/**)",
+    "claude nil tour path drops only the tour group"
+  )
   eq(perm_args:find("Edit(", 1, true), nil, "claude nil tour path leaves no scoped Edit rule")
   eq(perm_args:find("Bash,", 1, true), nil, "claude nil tour path grants no bare Bash")
 
   -- permissions: opencode runs no --auto; an injected env permission
   -- layer allows git diff/status, reads, and the tour write only.
-  fake_agent(
+  permission_fake_agent(
     "opencode",
     "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > "
       .. fakebin
@@ -1769,6 +1839,23 @@ local function main()
       eq(vim.fn.filereadable(clip_tour), 1, "clipboard fallback keeps the stale tour")
     end
 
+    -- resolve: auto-detection skips explicit-only adapters even when
+    -- installed, and picks an installed auto-safe one instead.
+    do
+      local only_bin = vim.fn.tempname()
+      vim.fn.mkdir(only_bin, "p")
+      vim.fn.writefile({ "#!/bin/sh", "exit 0" }, only_bin .. "/copilot")
+      vim.fn.setfperm(only_bin .. "/copilot", "rwxr-xr-x")
+      vim.env.PATH = only_bin
+      agent_mod.setup({})
+      eq(agent_mod.resolve_agent(), nil, "auto-detection skips an installed explicit-only adapter")
+      vim.fn.writefile({ "#!/bin/sh", "exit 0" }, only_bin .. "/claude")
+      vim.fn.setfperm(only_bin .. "/claude", "rwxr-xr-x")
+      eq(agent_mod.resolve_agent(), "claude", "auto-detection picks the installed auto-safe adapter")
+      vim.env.PATH = fakebin .. ":" .. fake_orig_path
+      agent_mod.setup({})
+    end
+
     -- deliver/request: a successful run is silent, reports completion (the
     -- tour file exists by then), and still hands off to watch.
     fake_agent("opencode", "#!/bin/sh\ncat > " .. fake_seen .. "\nprintf 'agent output\\n'\nexit 0")
@@ -1954,6 +2041,41 @@ local function main()
   agent_mod.setup({})
   prompt_mod.setup({})
   eq(sink_completed, true, "sink completion reaches the deliver callback")
+
+  -- deliver: a sink signalling plain done() (no ok argument) after writing
+  -- the tour is a success and must not restore over the tour it wrote.
+  do
+    local sink_tour = fakebin .. "/sink-tour.json"
+    vim.fn.writefile({ "previous" }, sink_tour)
+    agent_mod.setup({
+      sink = function(_, done)
+        vim.fn.writefile({ "new" }, sink_tour)
+        done()
+      end,
+    })
+    local sink_done_plain
+    agent_mod.deliver("x", function(sent_ok)
+      sink_done_plain = sent_ok
+    end, fakebin, sink_tour)
+    eq(sink_done_plain, true, "plain done() sink reported as delivered")
+    eq(vim.fn.readfile(sink_tour)[1], "new", "plain done() sink keeps the tour it wrote")
+
+    -- deliver: a plain done(true) sink that has not written yet is still a
+    -- successful asynchronous delivery: the watcher loads the tour when the
+    -- external agent writes it, so an unchanged file is not a failure.
+    agent_mod.setup({
+      sink = function(_, done)
+        done(true)
+      end,
+    })
+    local sink_deferred
+    agent_mod.deliver("x", function(sent_ok)
+      sink_deferred = sent_ok
+    end, fakebin, sink_tour)
+    eq(sink_deferred, true, "deferred done(true) sink reported as delivered")
+    eq(vim.fn.readfile(sink_tour)[1], "new", "deferred sink leaves the previous tour for the watcher")
+    agent_mod.setup({})
+  end
   vim.fn.delete(fakebin, "rf")
 
   -- integration: load a tour from disk, walk it, wrap at both ends.
@@ -2264,6 +2386,10 @@ local function main()
   eq(ar.current(), 1, ":Debrief next 2 walks two steps")
   ar._command({ "prev", "2" })
   eq(ar.current(), 1, ":Debrief prev 2 walks back two steps")
+  ar._command({ "next", "-2" })
+  eq(ar.current(), 2, ":Debrief next rejects a negative count")
+  ar._command({ "next", "1.5" })
+  eq(ar.current(), 1, ":Debrief next rejects a fractional count")
 
   -- out-of-range agent line numbers clamp instead of throwing on the extmark.
   vim.fn.writefile({
@@ -2385,9 +2511,7 @@ local function main()
   ar.setup({
     path = dir .. "/.debrief.json",
     request = {
-      sink = function(_, done)
-        done(true)
-      end,
+      sink = function(_, _done) end,
     },
   })
   ar.request()
@@ -2673,6 +2797,22 @@ local function main()
   })
   ar.request()
   eq(pending_visible(), false, "failed request hides the waiting modal")
+
+  -- a failed request also restores the watch on the previously loaded tour.
+  write_tour("Round one")
+  eq(ar.load(dir .. "/.debrief.json"), true, "reload before failed-request watch check")
+  ar.setup({
+    path = dir .. "/other.json",
+    request = {
+      sink = function(_, done)
+        done(false, "boom")
+      end,
+    },
+  })
+  ar.request()
+  eq(pending_visible(), false, "failed request with previous tour hides the waiting modal")
+  eq(require("debrief.watch").path(), dir .. "/.debrief.json", "failed request restores the previous watch")
+  ar._command({ "close" })
 
   -- a sink that ran its agent to completion and says so (done's third
   -- argument) loads the tour it already wrote, instead of leaving the
@@ -3283,6 +3423,35 @@ local function main()
     end
   end
   eq(antigravity_ok, false, "missing configured agent CLI is not reported OK")
+
+  -- health: an installed explicit-only adapter (no agent.tool pinned)
+  -- warns to pin it instead of claiming no supported CLI exists.
+  do
+    local only_bin = vim.fn.tempname()
+    vim.fn.mkdir(only_bin, "p")
+    vim.fn.writefile({ "#!/bin/sh", "exit 0" }, only_bin .. "/copilot")
+    vim.fn.setfperm(only_bin .. "/copilot", "rwxr-xr-x")
+    local explicit_warns, explicit_errors = {}, 0
+    local explicit_stub = {
+      start = function() end,
+      ok = function() end,
+      warn = function(msg)
+        table.insert(explicit_warns, msg)
+      end,
+      info = function() end,
+      error = function()
+        explicit_errors = explicit_errors + 1
+      end,
+    }
+    agent_mod.setup({})
+    local explicit_path = vim.env.PATH
+    vim.env.PATH = only_bin
+    require("debrief.health").check(explicit_stub)
+    vim.env.PATH = explicit_path
+    eq(explicit_errors, 0, "explicit-only agent CLI is not a health error")
+    contains(table.concat(explicit_warns, "\n"), "copilot", "health names the installed explicit-only adapter")
+    contains(table.concat(explicit_warns, "\n"), "explicit-only", "health warns the adapter is explicit-only")
+  end
 
   -- health: an installed nvim-web-devicons reports OK (optional), and
   -- removing it is info, never an error.

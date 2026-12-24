@@ -4,6 +4,7 @@
 local M = {}
 
 local hud = require("debrief.hud")
+local agent_mod = require("debrief.agent")
 local tour_mod = require("debrief.tour")
 local notify = require("debrief.notify").notify
 local debug_log = require("debrief.notify").debug
@@ -111,6 +112,7 @@ function M.reload_if_changed(path, opts)
   end
   watched_content = content
   hud.set_tour(tour, { keep_index = true })
+  agent_mod.clear_tour_backup(path)
   return true
 end
 

@@ -131,6 +131,7 @@ local function settle_delivery(path, completed, baseline)
   end
   if content == nil then
     debug_log("request completed but no tour file at " .. path)
+    agent_mod.restore_tour_backup(path)
     notify("Agent finished but wrote no debrief at " .. path, vim.log.levels.ERROR)
     hud.clear_pending()
     restore_prev_watch()
@@ -140,6 +141,7 @@ local function settle_delivery(path, completed, baseline)
   local already = pre_content ~= nil and pre_content == content and current ~= nil and current.path == path
   if already then
     debug_log("request completed: tour at " .. path .. " unchanged, already loaded")
+    agent_mod.clear_tour_backup(path)
     pending_prev_watch = nil
     hud.clear_pending()
     hud.resume()
@@ -150,6 +152,7 @@ local function settle_delivery(path, completed, baseline)
   local reloaded, reload_err = watch_mod.reload_if_changed(path, { quiet = true })
   if reloaded then
     debug_log("request completed: loaded tour at " .. path)
+    agent_mod.clear_tour_backup(path)
     pending_prev_watch = nil
     notify("Debrief updated", vim.log.levels.INFO)
     hud.resume()
@@ -158,6 +161,9 @@ local function settle_delivery(path, completed, baseline)
     -- Keep the watch just started on `path`: stopping here would strand a
     -- fixable tour file unwatched until the next manual load.
     debug_log("request completed: reload of " .. path .. " failed (" .. tostring(reload_err) .. "), keeping watch")
+    agent_mod.restore_tour_backup(path)
+    watch_mod.invalidate_content()
+    watch_mod.start(path, store_root(path))
     pending_prev_watch = nil
     hud.clear_pending()
     notify(
@@ -197,6 +203,7 @@ function M.request(base)
   -- a previous round's file may sit at the path.
   local path, root = prompt_mod.context()
   local baseline = watch_mod.read_raw(path)
+  watch_mod.start(path, store_root(path))
   if debug_enabled() then
     debug_log(
       string.format(
@@ -226,7 +233,7 @@ function M.request(base)
       return
     end
     debug_log("request failed: delivery reported failure, clearing pending")
-    pending_prev_watch = nil
+    restore_prev_watch()
     hud.clear_pending()
   end, base)
 end
@@ -285,7 +292,7 @@ end
 ---@return number
 local function step_count(arg)
   local n = tonumber(arg)
-  if n then
+  if n and n > 0 and n == math.floor(n) then
     return n
   end
   return vim.v.count1
@@ -449,9 +456,9 @@ function M.setup(opts)
   tour_mod.setup(opts and opts.path)
   hud.setup(opts and opts.hud)
   agent_mod.setup({
-    agent = opts and ((opts.agent and opts.agent.tool) or (opts.sidekick and opts.sidekick.tool)),
-    model = opts and ((opts.agent and opts.agent.model) or (opts.sidekick and opts.sidekick.model)),
-    timeout = opts and ((opts.agent and opts.agent.timeout) or (opts.sidekick and opts.sidekick.timeout)),
+    agent = opts and opts.agent and opts.agent.tool,
+    model = opts and opts.agent and opts.agent.model,
+    timeout = opts and opts.agent and opts.agent.timeout,
     sink = opts and opts.request and opts.request.sink,
   })
   prompt_mod.setup({
@@ -491,6 +498,26 @@ function M.setup(opts)
       -- Past the `load` subcommand, it takes a file path.
       if cmdline:find("^%S+%s+load%s") then
         return vim.fn.getcompletion(arglead, "file")
+      end
+      if cmdline:find("^%S+%s+request%s") or cmdline:find("^%S+%s+prompt%s") then
+        local out = vim.fn.systemlist({
+          "git",
+          "-C",
+          vim.fn.getcwd(),
+          "for-each-ref",
+          "--format=%(refname:short)",
+          "refs/heads",
+          "refs/remotes",
+          "refs/tags",
+        })
+        if vim.v.shell_error ~= 0 then
+          return {}
+        end
+        table.insert(out, "HEAD")
+        table.sort(out)
+        return vim.tbl_filter(function(ref)
+          return ref:find("^" .. vim.pesc(arglead), 1) ~= nil
+        end, out)
       end
       return vim.tbl_filter(function(name)
         return name:find("^" .. vim.pesc(arglead)) ~= nil
