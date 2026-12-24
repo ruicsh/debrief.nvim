@@ -33,7 +33,7 @@ local function is_corner(v)
   return v == "top_right" or v == "top_left" or v == "bottom_right" or v == "bottom_left"
 end
 
----Validate an agent-like options table (agent/sidekick): must be a table,
+---Validate an agent options table: must be a table,
 ---`tool`/`model` strings. Bad fields warn by dotted name and drop to nil.
 ---@param tbl any
 ---@param name string
@@ -79,13 +79,12 @@ function M.validate(opts)
   local unknown = {}
   collect_unknown(
     out,
-    { path = true, silent = true, debug = true, hud = true, agent = true, sidekick = true, request = true },
+    { path = true, silent = true, debug = true, hud = true, agent = true, request = true },
     "",
     unknown
   )
   collect_unknown(out.hud, { position = true, width = true, border = true, devicons = true }, "hud.", unknown)
   collect_unknown(out.agent, { tool = true, model = true, timeout = true }, "agent.", unknown)
-  collect_unknown(out.sidekick, { tool = true, model = true, timeout = true }, "sidekick.", unknown)
   collect_unknown(out.request, { sink = true, base = true }, "request.", unknown)
   table.sort(unknown)
   if #unknown > 0 then
@@ -139,18 +138,6 @@ function M.validate(opts)
     end
   end
   out.agent = check_agent_opts(out.agent, "agent")
-  if out.sidekick ~= nil then
-    notify("debrief option sidekick is deprecated; use agent.tool", vim.log.levels.WARN)
-  end
-  out.sidekick = check_agent_opts(out.sidekick, "sidekick")
-  if out.sidekick ~= nil then
-    out.agent = out.agent or {}
-    for _, field in ipairs({ "tool", "model", "timeout" }) do
-      if out.agent[field] == nil then
-        out.agent[field] = out.sidekick[field]
-      end
-    end
-  end
   if out.request ~= nil then
     if type(out.request) ~= "table" then
       notify(string.format("debrief option request must be a table, got %s", type(out.request)), vim.log.levels.WARN)

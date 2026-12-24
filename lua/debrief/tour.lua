@@ -471,32 +471,6 @@ function M.default_path(cwd)
   return M.store_path(root)
 end
 
----The pre-store tour location: `.debrief.json` at the repository root (the
----working directory outside a repo). Loading falls back to it when no stored
----tour exists yet, so a tour written before the store still opens.
----@param cwd? string
----@return string
-function M.legacy_path(cwd)
-  local dir = cwd or vim.fn.getcwd()
-  local root = M.git_root(dir) or dir
-  return normalize(joinpath(root, ".debrief.json"))
-end
-
----First present field of `names` in `step`, spelled the way agents actually
----write it. The schema is one spelling (`file`, `line`, `why`); the aliases
----keep a tour written from memory loadable instead of failing on `path`.
----@param step table
----@param names string[]
----@return any
-local function pick(step, names)
-  for _, name in ipairs(names) do
-    if step[name] ~= nil then
-      return step[name]
-    end
-  end
-  return nil
-end
-
 ---A stored meta string, or nil when absent or not text. Meta is advisory
 ---(it names the state the lines refer to), so junk drops instead of
 ---failing a load the steps themselves are fine.
@@ -509,9 +483,8 @@ local function opt_string(value)
   return nil
 end
 
----A line number from the tour: a number, or a numeric string an agent emitted
----with quotes. Anything else is an error naming the step, and a value below 1
----clamps to the top of the file.
+---A line number from the tour: must be a JSON number. Anything else is an
+---error naming the step, and a value below 1 clamps to the top of the file.
 ---@param value any
 ---@param at string step label for the error message
 ---@return number|nil line
@@ -520,27 +493,18 @@ local function line_of(value, at)
   if value == nil then
     return nil
   end
-  local n = tonumber(value)
-  if n == nil then
+  if type(value) ~= "number" then
     return nil, string.format("%s: line %q is not a number", at, tostring(value))
   end
-  return math.max(1, math.floor(n))
+  return math.max(1, math.floor(value))
 end
 
----Step role from `kind`/`type`/`status`, or a boolean `deleted`/`renamed`,
----normalized: every spelling of removal collapses to "deleted" and of a
----move to "renamed"; any other non-blank string is kept lowercased;
----anything else is nil.
+---Step role from `kind`: a non-blank string is returned trimmed and
+---lowercased; anything else is nil.
 ---@param raw table
 ---@return string|nil
 local function kind_of(raw)
-  if raw.deleted == true then
-    return "deleted"
-  end
-  if raw.renamed == true then
-    return "renamed"
-  end
-  local value = pick(raw, { "kind", "type", "status", "action" })
+  local value = raw.kind
   if type(value) ~= "string" then
     return nil
   end
@@ -548,23 +512,17 @@ local function kind_of(raw)
   if kind == "" then
     return nil
   end
-  if kind == "delete" or kind == "removed" or kind == "removal" then
-    return "deleted"
-  end
-  if kind == "rename" or kind == "move" or kind == "moved" then
-    return "renamed"
-  end
   return kind
 end
 
----Previous path of a renamed step (`old_file` and the spellings agents reach
----for), or nil when absent, blank, not text, or the same as `file`: junk
----drops instead of failing a load the step itself is fine.
+---Previous path of a renamed step (`old_file`), or nil when absent, blank,
+---not text, or the same as `file`: junk drops instead of failing a load the
+---step itself is fine.
 ---@param raw table
 ---@param file string
 ---@return string|nil
 local function old_file_of(raw, file)
-  local value = pick(raw, { "old_file", "old_path", "renamed_from", "from", "previous_file" })
+  local value = raw.old_file
   if type(value) ~= "string" then
     return nil
   end
@@ -575,13 +533,13 @@ local function old_file_of(raw, file)
   return old_file
 end
 
----Anchor snippet of a raw location (`anchor`, or the spellings agents reach
----for), trimmed of outer whitespace, or nil when absent, blank, or not text:
----junk drops instead of failing a load the hinted lines themselves are fine.
+---Anchor snippet of a raw location (`anchor`), trimmed of outer whitespace,
+---or nil when absent, blank, or not text: junk drops instead of failing a
+---load the hinted lines themselves are fine.
 ---@param raw table
 ---@return string|nil
 local function anchor_of(raw)
-  local value = pick(raw, { "anchor", "snippet", "pattern", "symbol" })
+  local value = raw.anchor
   if type(value) ~= "string" then
     return nil
   end
@@ -594,7 +552,7 @@ end
 
 ---Resolve one raw location (a step's main file, or an `also` entry) whose
 ---`file` the caller already validated: clamped lines, normalized kind and
----old_file, arrow-form renames split, path resolved against `root`.
+---old_file, path resolved against `root`.
 ---@param raw table
 ---@param file string
 ---@param at string location label for errors
@@ -602,11 +560,11 @@ end
 ---@return table|nil location fields shared by steps and also entries
 ---@return string|nil err
 local function location_of(raw, file, at, root)
-  local line, err = line_of(pick(raw, { "line", "lnum", "start_line" }), at)
+  local line, err = line_of(raw.line, at)
   if err then
     return nil, err
   end
-  local end_line, err2 = line_of(pick(raw, { "end_line", "endLine", "last_line" }), at)
+  local end_line, err2 = line_of(raw.end_line, at)
   if err2 then
     return nil, err2
   end
@@ -617,20 +575,6 @@ local function location_of(raw, file, at, root)
   local anchor = anchor_of(raw)
   local kind = kind_of(raw)
   local old_file = old_file_of(raw, file)
-  if kind == "renamed" then
-    -- The arrow form agents copy from `git status` ("old -> new") splits
-    -- into the pair: new path in `file`, old one in `old_file`.
-    local from, to = file:match("^%s*(.-)%s*%->%s*(.-)%s*$")
-    if to and to ~= "" and from ~= to then
-      file = to
-      if old_file == file then
-        old_file = nil
-      end
-      if old_file == nil and from ~= "" then
-        old_file = from
-      end
-    end
-  end
   local expanded = expand_home(file)
   local abs_path = is_abs(expanded) and expanded or joinpath(root, expanded)
   return {
@@ -646,7 +590,7 @@ end
 
 ---Annex locations folded into one step (`also` list), validated like main
 ---locations but without their own `why`: the step's why speaks for the
----group. A single object instead of a one-element list is accepted.
+---group.
 ---@param raw table step table carrying the optional `also` field
 ---@param at string step label for errors
 ---@param root string
@@ -657,11 +601,8 @@ local function parse_also(raw, at, root)
   if raw_also == nil then
     return {}
   end
-  if type(raw_also) ~= "table" then
+  if type(raw_also) ~= "table" or (raw_also[1] == nil and next(raw_also) ~= nil) then
     return nil, at .. ": also is not a list"
-  end
-  if raw_also.file ~= nil or raw_also.path ~= nil then
-    raw_also = { raw_also }
   end
   local entries = {}
   for j, entry_raw in ipairs(raw_also) do
@@ -669,7 +610,7 @@ local function parse_also(raw, at, root)
     if type(entry_raw) ~= "table" then
       return nil, entry_at .. ": not an object"
     end
-    local file = pick(entry_raw, { "file", "path" })
+    local file = entry_raw.file
     if type(file) ~= "string" or file == "" then
       return nil, entry_at .. ": missing file"
     end
@@ -693,21 +634,17 @@ local function parse_step(raw, i, root)
   if type(raw) ~= "table" then
     return nil, at .. ": not an object"
   end
-  local file = pick(raw, { "file", "path" })
+  local file = raw.file
   if type(file) ~= "string" or file == "" then
     return nil, at .. ": missing file"
   end
   -- A missing or junk why must not reject the whole tour: one step
   -- without one (copilot omitted it on step 14 of a 50-file round) left
-  -- every step undisplayed. First non-blank string wins, so a null or
-  -- blank `why` does not shadow a usable alias; none at all loads "".
+  -- every step undisplayed. A non-blank string `why` wins; anything else
+  -- loads "".
   local why = ""
-  for _, name in ipairs({ "why", "reason", "rationale", "text", "explanation", "description", "summary", "title" }) do
-    local value = raw[name]
-    if type(value) == "string" and value:gsub("%s+", "") ~= "" then
-      why = value
-      break
-    end
+  if type(raw.why) == "string" and raw.why:gsub("%s+", "") ~= "" then
+    why = raw.why
   end
   local step, err = location_of(raw, file, at, root)
   if err then
@@ -723,12 +660,12 @@ local function parse_step(raw, i, root)
   return step
 end
 
----Parse decoded tour JSON into a validated tour. Accepts the documented
----object (`{ title, summary, steps }`) and a bare steps array. Step paths
----resolve against `root`, which `read` takes from the stored `repo` (or an
----explicit root) so a stored tour carries repository-relative paths even
----though the file lives in the data dir. Stored meta (`timestamp`, `repo`,
----`branch`, `head`/`HEAD`) is kept on the tour; absent junk stays nil.
+---Parse decoded tour JSON into a validated tour. Accepts only the
+---documented object (`{ title, summary, steps }`). Step paths resolve
+---against `root`, which `read` takes from the stored `repo` (or an explicit
+---root) so a stored tour carries repository-relative paths even though the
+---file lives in the data dir. Stored meta (`timestamp`, `repo`, `branch`,
+---`head`) is kept on the tour; absent junk stays nil.
 ---@param data any decoded JSON
 ---@param root string
 ---@param path string absolute tour file path
@@ -739,16 +676,15 @@ function M.parse(data, root, path)
   local timestamp, repo, branch, head, base
   if type(data) == "table" and data.steps ~= nil then
     raw_steps, title, summary = data.steps, data.title, data.summary
-    local stamp = tonumber(data.timestamp)
-    timestamp = stamp and math.floor(stamp) or nil
+    if type(data.timestamp) == "number" then
+      timestamp = math.floor(data.timestamp)
+    end
     repo = opt_string(data.repo)
     branch = opt_string(data.branch)
-    head = opt_string(pick(data, { "head", "HEAD" }))
+    head = opt_string(data.head)
     base = opt_string(data.base)
-  elseif type(data) == "table" then
-    raw_steps = data
   else
-    return nil, "debrief is not a JSON object or array"
+    return nil, "debrief has no steps"
   end
   if type(raw_steps) ~= "table" or #raw_steps == 0 then
     return nil, "debrief has no steps"
@@ -824,9 +760,9 @@ local function escape_stray_backslashes(content)
 end
 
 ---Read and parse the tour at `path`. Step paths resolve against `root` when
----given, else the tour's stored `repo`, else the tour file's directory (the
----pre-store layout). A missing or malformed file returns an error naming
----the path, never a partial tour.
+---given, else the tour's stored `repo`, else the tour file's directory. A
+---missing or malformed file returns an error naming the path, never a
+---partial tour.
 ---@param path string
 ---@param root? string directory step paths resolve against
 ---@return DebriefTour|nil

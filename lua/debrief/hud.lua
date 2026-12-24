@@ -10,15 +10,6 @@ local icons_mod = require("debrief.icons")
 local cursor = require("debrief.cursor")
 local uv = vim.uv or vim.loop
 
--- Test-facing aliases: layout lives in debrief.render; the suite has
--- always reached these through the hud module.
-M._lines = render.lines
-M._pending_lines = render.pending_lines
-M._why_box = render.why_box
-M._step_at_row = render.step_at_row
-M._step_ref = render.step_ref
-M._devicon_for = icons_mod.for_path
-
 ---@class DebriefHudOpts
 ---@field position? "top_right"|"top_left"|"bottom_right"|"bottom_left"
 ---@field width? number fraction of the editor width, 0 < width < 1
@@ -875,7 +866,7 @@ local function map_hud_keys()
     if not loc then
       return
     end
-    local ref = M._step_ref(loc)
+    local ref = render.step_ref(loc)
     vim.fn.setreg("+", ref)
     notify("Copied " .. ref, vim.log.levels.INFO)
   end, vim.tbl_extend("force", opts, { desc = "Yank current location file:line" }))

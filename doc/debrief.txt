@@ -178,9 +178,7 @@ COMMANDS                                      *debrief-commands*
 :Debrief load [path] Load a debrief, jump to step 1, watch for rewrites.
                      Explicit paths resolve from the current
                      directory (`~` expanded); the default is the
-                     configured path, else this branch's store file,
-                     falling back to a legacy `.debrief.json` at the
-                     git root.
+                     configured path, else this branch's store file.
 :Debrief next/prev   Next / previous step (wraps); a count prefix or
                      `:Debrief next 3` walks that many steps; with
                      no debrief loaded, warns and does nothing.
@@ -250,10 +248,11 @@ DEBRIEF FORMAT                                *debrief-format*
       ]
     }
 
-`steps` must be non-empty; each step needs `file` and non-blank
-`why`. `line` defaults to 1, `title` to `Debrief`; `end_line` is
-optional, `summary` tops the HUD (max 3 lines). Kept metadata:
-`timestamp`, `repo`, `branch`, `head`/`HEAD`, `base`.
+`steps` must be non-empty; each step needs `file` (a missing or
+junk `why` loads blank). `line` defaults to 1, `title` to
+`Debrief`; `end_line` is optional, `summary` tops the HUD (max 3
+lines). Kept metadata: `timestamp`, `repo`, `branch`, `head`,
+`base`.
 
 `anchor` (optional, steps and `also`) is the code the step points
 at, as plain text — prompt-generated tours quote one verbatim,
@@ -279,8 +278,8 @@ it visited but lands nowhere; HUD shows `D` before the filename
 
 `kind: "renamed"`: `file` is the new path (lines/walking target
 it; missing if gone), `old_file` the old path; HUD shows `M`
-and `old -> new`. `"old -> new"` in `file`, or `old_file` alone,
-also marks it moved.
+and `old -> new`. `old_file` alone (with any kind) also marks it
+moved.
 
 `also` holds annex locations (`{file, line?, end_line?, anchor?,
 kind?, old_file?}`; no `why` needed), shown under `why`. Step walks
@@ -293,10 +292,13 @@ Paths resolve against the current repo root for a stored debrief
 loaded from its own repo, else stored `repo`, else the debrief
 file's directory; absolute paths as written.
 
-Lenient parsing: bare arrays, alias keys (`path`, `lnum`,
-`renamed_from`, `"deleted": true`, `snippet`/`pattern`/`symbol` for
-`anchor`, etc.) and numeric-string lines are accepted. Lines <1 clamp to 1, `end_line` before
-`line` clamps to `line`, jumps past EOF clamp to the last line.
+Parsing is strict about shape: bare-array tours and
+numeric-string lines are rejected, and only canonical keys are
+read — alias/unknown keys (`path` for `file`, `lnum` for `line`,
+`snippet` for `anchor`, etc.) are ignored, so a step naming its
+path only as `path` fails for missing `file`. Lines <1 clamp
+to 1, `end_line` before `line` clamps to `line`, jumps past EOF
+clamp to the last line.
 
 A malformed debrief fails the load, naming the step/path.
 Stale branch/head or missing files warn and badge in the HUD,

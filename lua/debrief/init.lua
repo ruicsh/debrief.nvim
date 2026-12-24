@@ -36,8 +36,8 @@ end
 
 ---Repository root step paths resolve against for a tour at `path`: only a
 ---stored tour (which lives outside the repo) gets this override, rescuing
----steps even when the agent omitted the stored `repo`. An explicit or legacy
----path keeps resolving against its stored repo or its own directory.
+---steps even when the agent omitted the stored `repo`. An explicit path
+---keeps resolving against its stored repo or its own directory.
 ---@param path string
 ---@return string|nil
 local function store_root(path)
@@ -59,15 +59,6 @@ function M.load(path)
     target = vim.fn.fnamemodify(vim.fn.expand(path), ":p")
   else
     target = tour_mod.default_path()
-    local repo_root = tour_mod.git_root(vim.fn.getcwd()) or vim.fn.getcwd()
-    -- Only the default store falls back to the pre-store location; a missing
-    -- explicitly configured path still errors by its own name.
-    if vim.fn.filereadable(target) == 0 and target == tour_mod.store_path(repo_root) then
-      local legacy = tour_mod.legacy_path()
-      if vim.fn.filereadable(legacy) == 1 then
-        target = legacy
-      end
-    end
   end
   local root = store_root(target)
   if debug_enabled() then
@@ -421,13 +412,12 @@ end
 
 ---Attach debrief to a walkthrough loop: the agent writes a JSON tour of
 ---its round, the HUD walks it in logical order.
----@param opts? { path?: string, silent?: boolean, debug?: boolean, hud?: DebriefHudOpts, agent?: { tool?: string, model?: string, timeout?: number }, sidekick?: { tool?: string, model?: string, timeout?: number }, request?: { sink?: DebriefRequestOpts["sink"], base?: string } }
+---@param opts? { path?: string, silent?: boolean, debug?: boolean, hud?: DebriefHudOpts, agent?: { tool?: string, model?: string, timeout?: number }, request?: { sink?: DebriefRequestOpts["sink"], base?: string } }
 ---`path` is the tour file (absolute, or relative to the git root); unset, the
 ---tour lives in the per-(repository, branch) store under the data dir. `hud`
 ---places the floating HUD. `agent.tool` names the direct headless agent
 ---adapter that receives the tour prompt (nil auto-detects the first
----installed one); the old `sidekick.tool` still works as a deprecated
----alias. `agent.timeout` bounds a direct run (default 180 seconds) before
+---installed one). `agent.timeout` bounds a direct run (default 180 seconds) before
 ---the agent is timed out and killed. `request.sink` replaces the direct
 ---agent with a function that receives the prompt. `request.base` names the
 ---ref a round is diffed against (an explicit `:Debrief request <base>` arg

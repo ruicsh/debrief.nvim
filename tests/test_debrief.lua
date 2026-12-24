@@ -3,6 +3,8 @@ vim.opt.rtp:append(vim.fn.getcwd())
 
 local tour_mod = require("debrief.tour")
 local hud = require("debrief.hud")
+local render_mod = require("debrief.render")
+local icons_mod = require("debrief.icons")
 local prompt_mod = require("debrief.prompt")
 local agent_mod = require("debrief.agent")
 -- vim.uv arrived in 0.10; 0.9 exposes the same libuv binding as vim.loop.
@@ -611,22 +613,40 @@ local function main()
   eq(first_step.abs_path, "/repo/src/api.ts", "parse resolves against tour dir")
   eq(first_step.end_line, 20, "parse end_line")
 
-  -- parse: a bare array and the spellings agents reach for from memory.
-  local bare = tour_mod.parse({
-    { path = "a.lua", lnum = "7", text = "First alias step." },
-    { file = "b.lua", line = 9, end_line = 4, explanation = "End before start clamps." },
-  }, root, root .. "/.debrief.json")
-  bare = assert(bare)
+  -- parse: only the documented object shape; alias spellings do not count.
+  do
+    local rejected, rejected_err = tour_mod.parse({
+      { file = "a.lua", line = 7, why = "Bare step." },
+    }, root, root .. "/.debrief.json")
+    eq(rejected, nil, "parse bare array rejected")
+    contains(rejected_err or "", "no steps", "parse bare array says why")
+    rejected, rejected_err = tour_mod.parse({
+      steps = { { path = "a.lua", line = 7, why = "Alias step." } },
+    }, root, root .. "/.debrief.json")
+    eq(rejected, nil, "parse path alias rejected")
+    contains(rejected_err or "", "missing file", "parse path alias says why")
+    rejected, rejected_err = tour_mod.parse({
+      steps = { { file = "a.lua", line = "7", why = "String line." } },
+    }, root, root .. "/.debrief.json")
+    eq(rejected, nil, "parse numeric string line rejected")
+    contains(rejected_err or "", "not a number", "parse numeric string line says why")
+  end
+  local bare = assert(tour_mod.parse({
+    steps = {
+      { file = "a.lua", line = 7, why = "First step." },
+      { file = "b.lua", line = 9, end_line = 4, why = "End before start clamps." },
+    },
+  }, root, root .. "/.debrief.json"))
   eq(bare.title, "Debrief", "parse default title")
   local bare_first = assert(bare.steps[1])
   local bare_second = assert(bare.steps[2])
-  eq(bare_first.line, 7, "parse numeric string line")
-  eq(bare_second.line, 9, "parse line kept")
+  eq(bare_first.line, 7, "parse line kept")
+  eq(bare_second.line, 9, "parse second line kept")
   eq(bare_second.end_line, 9, "parse end_line clamped to line")
 
   do
-    -- parse: also annex entries resolve like main locations (aliases,
-    -- numeric-string lines, defaults), without needing their own why.
+    -- parse: also annex entries resolve like main locations (defaults),
+    -- without needing their own why.
     local also_tour = assert(tour_mod.parse({
       steps = {
         {
@@ -634,7 +654,7 @@ local function main()
           line = 1,
           why = "Main change.",
           also = {
-            { path = "test/main.test.ts", lnum = "2", end_line = 3 },
+            { file = "test/main.test.ts", line = 2, end_line = 3 },
             { file = "docs/main.md" },
             { file = "gone.ts", line = 1, kind = "deleted" },
           },
@@ -644,15 +664,15 @@ local function main()
     local also_entries = assert(also_tour.steps[1]).also
     eq(#also_entries, 3, "parse also keeps every annex entry")
     eq(assert(also_entries[1]).abs_path, "/repo/test/main.test.ts", "parse also resolves against the root")
-    eq(assert(also_entries[1]).line, 2, "parse also numeric string line")
+    eq(assert(also_entries[1]).line, 2, "parse also line")
     eq(assert(also_entries[1]).end_line, 3, "parse also end_line")
     eq(assert(also_entries[2]).line, 1, "parse also line defaults to 1")
     eq(assert(also_entries[2]).end_line, nil, "parse also end_line optional")
     eq(assert(also_entries[3]).kind, "deleted", "parse also keeps deleted kind")
-    local single_also = assert(tour_mod.parse({
+    local single_also = tour_mod.parse({
       steps = { { file = "a.lua", line = 1, why = "x", also = { file = "b.lua", line = 4 } } },
-    }, root, "/t.json"))
-    eq(#assert(single_also.steps[1]).also, 1, "parse also accepts a lone object")
+    }, root, "/t.json")
+    eq(single_also, nil, "parse also lone object rejected")
     local also_missing, also_missing_count, also_missing_set = tour_mod.missing_steps(also_tour)
     eq(also_missing_count, 3, "missing check counts main plus live also entries, never deleted")
     eq(also_missing[1], true, "missing check names the missing main step")
@@ -736,8 +756,8 @@ local function main()
     local blank = anchor_tour({ file = "main.lua", line = 3, anchor = "  \n ", why = "Blank anchor." })
     eq(assert(blank.steps[1]).anchor, nil, "blank anchor drops instead of failing the load")
     local aliased = anchor_tour({ file = "main.lua", line = 1, snippet = "delta", why = "Alias." })
-    eq(assert(aliased.steps[1]).line, 3, "snippet alias resolves like anchor")
-    eq(assert(aliased.steps[1]).anchor, "delta", "snippet alias stores as anchor")
+    eq(assert(aliased.steps[1]).line, 1, "snippet alias does not resolve like anchor")
+    eq(assert(aliased.steps[1]).anchor, nil, "snippet alias stores no anchor")
     local annexed = assert(tour_mod.parse({
       steps = {
         {
@@ -766,7 +786,7 @@ local function main()
       why = "Moved.",
     })
     eq(assert(renamed_anchor.steps[1]).line, 13, "renamed step resolves its anchor in the new file")
-    contains(table.concat(hud._lines(drifted, 40), "\n"), "main.lua:10", "hud shows the resolved line")
+    contains(table.concat(render_mod.lines(drifted, 40), "\n"), "main.lua:10", "hud shows the resolved line")
     vim.fn.delete(anchor_dir, "rf")
   end
 
@@ -850,28 +870,30 @@ local function main()
     end
   end
 
-  -- parse: stored meta (timestamp/repo/branch/head, HEAD alias) is kept;
-  -- junk meta drops to nil instead of failing a load whose steps are fine.
+  -- parse: stored meta (timestamp/repo/branch/head) is kept; junk meta
+  -- drops to nil instead of failing a load whose steps are fine.
   local meta_tour = assert(tour_mod.parse({
     timestamp = 1730000000,
     repo = "/repo",
     branch = "feat/test",
-    HEAD = "abc1234",
+    head = "abc1234",
     steps = { { file = "a.lua", line = 1, why = "Meta step." } },
   }, root, "/store/tour.json"))
   eq(meta_tour.timestamp, 1730000000, "parse keeps timestamp")
   eq(meta_tour.repo, "/repo", "parse keeps repo")
   eq(meta_tour.branch, "feat/test", "parse keeps branch")
-  eq(meta_tour.head, "abc1234", "parse keeps HEAD alias")
+  eq(meta_tour.head, "abc1234", "parse keeps head")
   local junk_meta = assert(tour_mod.parse({
-    timestamp = "soon",
+    timestamp = "1730000000",
+    HEAD = "abc1234",
     steps = { { file = "a.lua", line = 1, why = "Junk meta step." } },
   }, root, "/t.json"))
-  eq(junk_meta.timestamp, nil, "parse drops a non-numeric timestamp")
+  eq(junk_meta.timestamp, nil, "parse drops a string timestamp")
+  eq(junk_meta.head, nil, "parse ignores the HEAD alias")
   eq(junk_meta.repo, root, "parse repo defaults to the resolution root")
 
-  -- parse: a deleted step keeps its kind (every removal spelling), is
-  -- never missing, and a literal % in a path is not expanded.
+  -- parse: a deleted step keeps its kind, is never missing, and a literal
+  -- % in a path is not expanded. Only `kind` names the role.
   local deleted_tour = assert(tour_mod.parse({
     steps = {
       { file = "gone.ts", line = 1, why = "Removed.", kind = "deleted" },
@@ -879,9 +901,9 @@ local function main()
     },
   }, root, root .. "/.debrief.json"))
   eq(assert(deleted_tour.steps[1]).kind, "deleted", "parse keeps deleted kind")
-  eq(assert(deleted_tour.steps[2]).kind, "deleted", "parse normalizes removed status to deleted")
+  eq(assert(deleted_tour.steps[2]).kind, nil, "parse ignores the status alias")
   local _, deleted_missing = tour_mod.missing_steps(deleted_tour)
-  eq(deleted_missing, 0, "deleted steps are never missing")
+  eq(deleted_missing, 1, "only the canonical deleted step is never missing")
   local literal_tour = assert(tour_mod.parse({
     steps = { { file = "~/x/%s.ts", line = 1, why = "Literal percent." } },
   }, root, root .. "/.debrief.json"))
@@ -904,20 +926,20 @@ local function main()
   contains(bad_err3, "no steps", "parse empty steps says why")
 
   -- parse: one step without a why loads with a blank why instead of
-  -- rejecting the whole tour; a junk why does not shadow a usable alias.
+  -- rejecting the whole tour; a junk why loads blank and no alias rescues it.
   bad = assert(tour_mod.parse({ steps = { { file = "a.lua", line = 1 } } }, root, "/t.json"))
   eq(assert(bad.steps[1]).why, "", "parse missing why loads with blank why")
   bad = assert(
     tour_mod.parse({ steps = { { file = "a.lua", line = 1, why = vim.NIL, reason = "Because." } } }, root, "/t.json")
   )
-  eq(assert(bad.steps[1]).why, "Because.", "parse null why falls through to reason alias")
+  eq(assert(bad.steps[1]).why, "", "parse null why loads blank, reason ignored")
   bad =
     assert(tour_mod.parse({ steps = { { file = "a.lua", line = 1, why = 42, reason = "Because." } } }, root, "/t.json"))
-  eq(assert(bad.steps[1]).why, "Because.", "parse junk why falls through to reason alias")
+  eq(assert(bad.steps[1]).why, "", "parse junk why loads blank, reason ignored")
 
   -- hud lines: 1-row/1-col padding, location first, why wrapped and
   -- indented, ranges per step (offset by the top padding row).
-  local lines, ranges, files = hud._lines(parsed, 40)
+  local lines, ranges, files = render_mod.lines(parsed, 40)
   eq(lines[1], "", "hud top padding row")
   eq(lines[2], "  Session handling moved", "hud renders the summary under the top padding")
   eq(lines[3], "", "hud separates the summary from the steps")
@@ -933,7 +955,7 @@ local function main()
   do
     -- blank why: no indented blank row under the location line.
     bad = assert(tour_mod.parse({ steps = { { file = "a.lua", line = 1 } } }, root, "/t.json"))
-    eq(#hud._lines(bad, 40), 3, "hud blank why renders no why row")
+    eq(#render_mod.lines(bad, 40), 3, "hud blank why renders no why row")
   end
   -- filename spans: byte offsets into the location line, filename only.
   local first_file = assert(files[1])
@@ -945,7 +967,7 @@ local function main()
   eq(first_file.row, first_range.first, "hud filename span sits on the location row")
   do
     -- select: a fourth destructure local would breach the 200-local limit.
-    local first_line_range = assert(select(4, hud._lines(parsed, 40))[1])
+    local first_line_range = assert(select(4, render_mod.lines(parsed, 40))[1])
     eq(
       assert(lines[first_line_range.row]):sub(first_line_range.col_start + 1, first_line_range.col_end),
       ":10-20",
@@ -958,7 +980,7 @@ local function main()
   local long_tour = assert(tour_mod.parse({
     steps = { { file = "very/long/path/to/some/file.lua", line = 12, why = "Why." } },
   }, "/repo", "/repo/.debrief.json"))
-  local long_lines, _, long_files = hud._lines(long_tour, 20)
+  local long_lines, _, long_files = render_mod.lines(long_tour, 20)
   local long_loc = assert(long_lines[2])
   eq(#long_loc <= 20, true, "hud long location truncated to width")
   contains(long_loc, "...", "hud long location ends with ellipsis")
@@ -969,7 +991,7 @@ local function main()
     "hud filename span covers the truncated filename, not the line suffix"
   )
   do
-    local long_line_range = assert(select(4, hud._lines(long_tour, 20))[1])
+    local long_line_range = assert(select(4, render_mod.lines(long_tour, 20))[1])
     eq(
       long_loc:sub(long_line_range.col_start + 1, long_line_range.col_end),
       ":12",
@@ -979,13 +1001,13 @@ local function main()
 
   -- hud lines: a tour without a summary starts straight at step 1, and a
   -- long summary is capped instead of pushing every step off the HUD.
-  local bare_lines = hud._lines(bare, 40)
+  local bare_lines = render_mod.lines(bare, 40)
   eq(bare_lines[2], " 1. a.lua:7", "hud without summary starts at first step")
   local long_summary = assert(tour_mod.parse({
     summary = string.rep("word ", 40),
     steps = { { file = "a.lua", line = 1, why = "Why." } },
   }, root, "/t.json"))
-  local capped = hud._lines(long_summary, 20)
+  local capped = render_mod.lines(long_summary, 20)
   local capped_step_row
   for i, line in ipairs(capped) do
     if line:find("1. a.lua:1", 1, true) then
@@ -1002,7 +1024,7 @@ local function main()
     summary = string.rep("é", 30),
     steps = { { file = "a.lua", line = 1, why = "Why." } },
   }, root, "/t.json"))
-  local wide_lines = hud._lines(wide_summary, 20)
+  local wide_lines = render_mod.lines(wide_summary, 20)
   local wide_ok = false
   for _, line in ipairs(wide_lines) do
     if line:find("...", 1, true) or line:find("é", 1, true) then
@@ -1012,7 +1034,7 @@ local function main()
   eq(wide_ok, true, "hud truncates multibyte summary by display width")
 
   -- why box: rounded border, padded content, every line the same width.
-  local box = hud._why_box("one two three four five six seven", 20)
+  local box = render_mod.why_box("one two three four five six seven", 20)
   local box_top = assert(box[1])
   eq(box_top[1][2], "DebriefWhy", "why box borders use DebriefWhy")
   eq(box_top[1][1]:find("^╭") ~= nil, true, "why box opens with a rounded corner")
@@ -1025,7 +1047,7 @@ local function main()
     end
   end
   eq(box_even, true, "why box lines are padded to one width")
-  local capped_box = hud._why_box(string.rep("word ", 30), 200)
+  local capped_box = render_mod.why_box(string.rep("word ", 30), 200)
   local capped_ok = true
   for _, vline in ipairs(capped_box) do
     if vim.fn.strdisplaywidth(vline[1][1]) > 84 then
@@ -1036,16 +1058,16 @@ local function main()
 
   -- hud lines + missing check: a missing step file is marked in the HUD
   -- and reported by index, without failing the load.
-  local missing_lines = hud._lines(parsed, 40, { [2] = true })
-  local span_status = assert(select(5, hud._lines(parsed, 40, { [2] = true }))[2])
+  local missing_lines = render_mod.lines(parsed, 40, { [2] = true })
+  local span_status = assert(select(5, render_mod.lines(parsed, 40, { [2] = true }))[2])
   eq(
     assert(missing_lines[span_status.row]):sub(span_status.col_start + 1, span_status.col_end),
     "!",
     "hud marks a missing step with ! just before its filename"
   )
-  span_status = assert(select(5, hud._lines(parsed, 40, { [2] = true }))[1])
+  span_status = assert(select(5, render_mod.lines(parsed, 40, { [2] = true }))[1])
   eq(span_status.col_start, span_status.col_end, "hud gives an unmarked step no status icon")
-  local deleted_lines = hud._lines(deleted_tour, 40)
+  local deleted_lines = render_mod.lines(deleted_tour, 40)
   local tagged_deleted = false
   for _, line in ipairs(deleted_lines) do
     if line:find("1. D gone.ts:1", 1, true) then
@@ -1053,7 +1075,7 @@ local function main()
     end
   end
   eq(tagged_deleted, false, "hud puts no [deleted] tag on a deleted step")
-  span_status = assert(select(5, hud._lines(deleted_tour, 40))[1])
+  span_status = assert(select(5, render_mod.lines(deleted_tour, 40))[1])
   eq(
     assert(deleted_lines[span_status.row]):sub(span_status.col_start + 1, span_status.col_end),
     "D",
@@ -1067,16 +1089,17 @@ local function main()
         { file = "very/long/path/to/some/file.lua", line = 12, why = "Removed.", kind = "deleted" },
       },
     }, "/repo", "/repo/.debrief.json"))
-    local narrow_lines = hud._lines(narrow_tour, 20)
+    local narrow_lines = render_mod.lines(narrow_tour, 20)
     local narrow_loc = assert(narrow_lines[2])
     eq(narrow_loc:find(" D ", 1, true) ~= nil, true, "hud keeps the D status at a narrow width")
     eq(vim.fn.strdisplaywidth(narrow_loc) <= 20, true, "hud narrow deleted location fits the width")
   end
   do
     -- parse + hud lines: a renamed step names the new path in `file` and
-    -- the old one in `old_file` (every spelling; the arrow form splits,
-    -- junk drops). The HUD shows old -> new with M just before the
-    -- filename (D for deleted); a missing mark wins over M, and no tag trails.
+    -- the old one in `old_file` (canonical spellings only; alias spellings
+    -- and the arrow form are plain values, junk drops). The HUD shows
+    -- old -> new with M just before the filename (D for deleted); a
+    -- missing mark wins over M, and no tag trails.
     local renamed_tour = assert(tour_mod.parse({
       steps = {
         { file = "new.lua", old_file = "old.lua", line = 2, why = "Moved.", kind = "renamed" },
@@ -1095,24 +1118,24 @@ local function main()
     eq(renamed_step.file, "new.lua", "parse keeps the new path as file")
     eq(renamed_step.old_file, "old.lua", "parse keeps old_file")
     eq(renamed_step.abs_path, "/repo/new.lua", "parse resolves a renamed step to the new path")
-    eq(assert(renamed_tour.steps[2]).kind, "renamed", "parse normalizes rename to renamed")
-    eq(assert(renamed_tour.steps[2]).old_file, "b.lua", "parse accepts renamed_from alias")
+    eq(assert(renamed_tour.steps[2]).kind, "rename", "parse keeps a non-canonical kind as a plain label")
+    eq(assert(renamed_tour.steps[2]).old_file, nil, "parse ignores the renamed_from alias")
     local arrow_step = assert(renamed_tour.steps[3])
-    eq(arrow_step.file, "d.lua", "parse splits the arrow form to the new path")
-    eq(arrow_step.old_file, "e.lua", "parse splits the arrow form old path")
+    eq(arrow_step.file, "e.lua -> d.lua", "parse keeps the arrow form as a plain path")
+    eq(arrow_step.old_file, nil, "parse arrow form gives no old_file")
     eq(assert(renamed_tour.steps[4]).old_file, nil, "parse drops a non-string old_file")
-    eq(assert(renamed_tour.steps[5]).kind, "renamed", "parse reads a boolean renamed flag")
-    eq(assert(renamed_tour.steps[5]).old_file, "g.lua", "parse accepts the from alias")
-    eq(assert(renamed_tour.steps[6]).kind, "renamed", "parse normalizes moved to renamed")
+    eq(assert(renamed_tour.steps[5]).kind, nil, "parse ignores a boolean renamed flag")
+    eq(assert(renamed_tour.steps[5]).old_file, nil, "parse ignores the from alias")
+    eq(assert(renamed_tour.steps[6]).kind, "moved", "parse keeps moved as a plain label")
     eq(assert(renamed_tour.steps[7]).kind, "core", "parse keeps a core kind beside old_file")
     eq(assert(renamed_tour.steps[7]).old_file, "k.lua", "parse keeps old_file beside a core kind")
     local arrow_stale_step = assert(renamed_tour.steps[8])
-    eq(arrow_stale_step.file, "n.lua", "parse splits the arrow form beside an explicit old_file")
-    eq(arrow_stale_step.old_file, "o.lua", "parse drops an old_file equal to the new path")
+    eq(arrow_stale_step.file, "o.lua -> n.lua", "parse keeps an arrow path beside an explicit old_file")
+    eq(arrow_stale_step.old_file, "n.lua", "parse keeps old_file beside a literal arrow path")
     eq(assert(renamed_tour.steps[9]).old_file, nil, "parse drops an old_file equal to file")
     local _, renamed_missing = tour_mod.missing_steps(renamed_tour)
     eq(renamed_missing, 9, "renamed steps are missing when the new path is gone")
-    local renamed_lines, _, renamed_files, _, renamed_statuses = hud._lines(renamed_tour, 60)
+    local renamed_lines, _, renamed_files, _, renamed_statuses = render_mod.lines(renamed_tour, 60)
     local arrow_loc, status_arrow, status_bare, tagged_renamed, status_core = nil, false, false, false, false
     for _, line in ipairs(renamed_lines) do
       if line:find("1. M old.lua -> new.lua:2", 1, true) then
@@ -1145,7 +1168,7 @@ local function main()
       "M",
       "render spans the M icon sans path"
     )
-    local renamed_missing_lines, _, _, _, renamed_missing_statuses = hud._lines(renamed_tour, 60, { [1] = true })
+    local renamed_missing_lines, _, _, _, renamed_missing_statuses = render_mod.lines(renamed_tour, 60, { [1] = true })
     moved_status = assert(renamed_missing_statuses[1])
     eq(
       assert(renamed_missing_lines[moved_status.row]):sub(moved_status.col_start + 1, moved_status.col_end),
@@ -1170,7 +1193,7 @@ local function main()
         },
       },
     }, "/repo", "/repo/.debrief.json"))
-    local narrow_renamed_lines = hud._lines(narrow_renamed, 20)
+    local narrow_renamed_lines = render_mod.lines(narrow_renamed, 20)
     eq(
       vim.fn.strdisplaywidth(assert(narrow_renamed_lines[2])) <= 20,
       true,
@@ -1188,16 +1211,16 @@ local function main()
   local tiny_loc_tour = assert(tour_mod.parse({
     steps = { { file = "very/long/path/to/some/file.lua", line = 123456, end_line = 1234567, why = "Why." } },
   }, root, "/t.json"))
-  local tiny_lines = hud._lines(tiny_loc_tour, 20)
+  local tiny_lines = render_mod.lines(tiny_loc_tour, 20)
   eq(
     vim.fn.strdisplaywidth(assert(tiny_lines[2])) <= 20,
     true,
     "hud location stays within width even with a tiny budget"
   )
-  local _, bare_ranges = hud._lines(bare, 40)
-  eq(hud._step_at_row(assert(bare_ranges[1]).first, bare_ranges), 1, "step lookup hits the step rows")
-  eq(hud._step_at_row(1, bare_ranges), nil, "step lookup misses padding rows")
-  eq(hud._step_ref(assert(parsed.steps[1])), "src/api.ts:10", "step ref is file:line")
+  local _, bare_ranges = render_mod.lines(bare, 40)
+  eq(render_mod.step_at_row(assert(bare_ranges[1]).first, bare_ranges), 1, "step lookup hits the step rows")
+  eq(render_mod.step_at_row(1, bare_ranges), nil, "step lookup misses padding rows")
+  eq(render_mod.step_ref(assert(parsed.steps[1])), "src/api.ts:10", "step ref is file:line")
 
   do
     -- hud lines: also entries render as dash annex rows inside the
@@ -1216,13 +1239,14 @@ local function main()
         },
       },
     }, root, "/t.json"))
-    local annex_lines, annex_ranges, _, _, _, annex_rows = hud._lines(annex_tour, 60, nil, { [1] = { [2] = true } })
+    local annex_lines, annex_ranges, _, _, _, annex_rows =
+      render_mod.lines(annex_tour, 60, nil, { [1] = { [2] = true } })
     eq(annex_lines[2], " 1. src/main.ts:10-12", "hud annex main location line")
     eq(annex_lines[4], "    - test/main.test.ts:2-3", "hud annex first row is a dash item under the why")
     eq(annex_lines[5], "    - ! docs/main.md:1", "hud annex missing row carries the ! status")
     eq(assert(annex_ranges[1]).first, 2, "hud annex step range starts at the main line")
     eq(assert(annex_ranges[1]).last, 5, "hud annex step range covers the annex rows")
-    eq(hud._step_at_row(4, annex_ranges), 1, "step lookup hits an annex row")
+    eq(render_mod.step_at_row(4, annex_ranges), 1, "step lookup hits an annex row")
     local annex_row1 = assert(annex_rows[1])
     eq(annex_row1.step, 1, "hud annex row names its step")
     eq(annex_row1.sub, 1, "hud annex row names its subindex")
@@ -1290,7 +1314,7 @@ local function main()
         { file = "plain.txt", line = 1, why = "No icon." },
       },
     }, root, "/t.json"))
-    local icon_lines, _, icon_files, _, icon_statuses, icon_also, icon_spans = hud._lines(
+    local icon_lines, _, icon_files, _, icon_statuses, icon_also, icon_spans = render_mod.lines(
       icon_tour,
       60,
       { [1] = true },
@@ -1346,10 +1370,10 @@ local function main()
     local plain_icon = assert(icon_spans[3])
     eq(plain_icon.group, nil, "render gives an iconless step no icon group")
     eq(plain_icon.col_end > plain_icon.col_start, false, "render gives an iconless step an empty icon span")
-    local narrow_icon_lines = hud._lines(icon_tour, 20, nil, nil, fake_icon_for)
+    local narrow_icon_lines = render_mod.lines(icon_tour, 20, nil, nil, fake_icon_for)
     eq(vim.fn.strdisplaywidth(assert(narrow_icon_lines[2])) <= 20, true, "hud narrow icon location fits the width")
     eq(assert(narrow_icon_lines[2]):find("^ 1%. T ") ~= nil, true, "hud keeps the file icon at a narrow width")
-    eq(hud._lines(icon_tour, 60)[2], " 1. src/api.ts:10", "without a resolver the location layout is unchanged")
+    eq(render_mod.lines(icon_tour, 60)[2], " 1. src/api.ts:10", "without a resolver the location layout is unchanged")
   end
 
   do
@@ -1362,38 +1386,38 @@ local function main()
         return "[" .. name .. "|" .. (ext or "") .. "]", "DevIconStub"
       end,
     }
-    local glyph, group = hud._devicon_for("src/deep/api.ts")
+    local glyph, group = icons_mod.for_path("src/deep/api.ts")
     eq(glyph, "[api.ts|ts]", "devicon resolver passes basename and extension")
     eq(group, "DevIconStub", "devicon resolver passes the group through")
     eq(seen_opts and seen_opts.default, true, "devicon resolver asks for the default icon")
-    glyph = hud._devicon_for("Makefile")
+    glyph = icons_mod.for_path("Makefile")
     eq(glyph, "[Makefile|]", "devicon resolver passes extensionless names whole")
-    glyph = hud._devicon_for("Src/Foo.TS")
+    glyph = icons_mod.for_path("Src/Foo.TS")
     eq(glyph, "[Foo.TS|ts]", "devicon resolver lowercases the extension")
     package.loaded["nvim-web-devicons"] = {
       get_icon = function()
         error("boom")
       end,
     }
-    glyph, group = hud._devicon_for("a.ts")
+    glyph, group = icons_mod.for_path("a.ts")
     eq(glyph, "", "devicon resolver swallows a broken devicons")
     eq(group, nil, "broken devicons gives no group")
     package.loaded["nvim-web-devicons"] = {}
-    glyph, group = hud._devicon_for("a.ts")
+    glyph, group = icons_mod.for_path("a.ts")
     eq(glyph, "", "devicon resolver is empty without a get_icon")
     eq(group, nil, "malformed devicons gives no group")
     package.loaded["nvim-web-devicons"] = nil
-    glyph, group = hud._devicon_for("a.ts")
+    glyph, group = icons_mod.for_path("a.ts")
     eq(glyph, "", "devicon resolver is empty without the plugin")
     eq(group, nil, "absent devicons gives no group")
   end
 
   -- pending lines: the spinner glyph advances with the frame.
-  local pending_first = table.concat(hud._pending_lines(60, 1), "\n")
-  local pending_second = table.concat(hud._pending_lines(60, 2), "\n")
+  local pending_first = table.concat(render_mod.pending_lines(60, 1), "\n")
+  local pending_second = table.concat(render_mod.pending_lines(60, 2), "\n")
   contains(pending_first, "waiting for the agent", "pending lines name the wait")
   eq(pending_first == pending_second, false, "pending spinner frame changes the glyph")
-  local labelled_pending = table.concat(hud._pending_lines(60, 1, "opencode"), "\n")
+  local labelled_pending = table.concat(render_mod.pending_lines(60, 1, "opencode"), "\n")
   contains(labelled_pending, "via opencode — waiting", "pending lines name the delivery label")
 
   -- store path (no path option set yet): one file per (repository, branch)
@@ -1458,12 +1482,31 @@ local function main()
   local detached_suffix = "-detached-" .. short_head .. ".json"
   eq(detached_path:sub(-#detached_suffix), detached_suffix, "detached HEAD keys the store to the commit")
   eq(tour_mod.branch_of(store_root), nil, "detached HEAD has no branch")
-  eq(tour_mod.legacy_path(store_repo), store_root .. "/.debrief.json", "legacy path stays at the repo root")
   local store_meta = tour_mod.meta(store_root)
   eq(store_meta.repo, store_root, "meta names the repo")
   eq(store_meta.head, short_head, "meta names the short HEAD")
   eq(store_meta.branch, nil, "meta has no branch when detached")
   eq(type(store_meta.timestamp), "number", "meta carries a timestamp")
+  do
+    -- default load reads only the store path: a root `.debrief.json` is
+    -- not a fallback, so the missing store file is reported by its path.
+    vim.fn.writefile({
+      vim.fn.json_encode({ title = "Legacy", steps = { { file = "a.lua", line = 1, why = "Legacy step." } } }),
+    }, store_root .. "/.debrief.json")
+    eq(vim.fn.filereadable(detached_path), 0, "store tour absent beside a legacy root tour")
+    local prev_cwd = vim.fn.getcwd()
+    local load_warnings = {}
+    local orig_notify = vim.notify
+    vim.notify = function(msg)
+      table.insert(load_warnings, msg)
+    end
+    vim.fn.chdir(store_repo)
+    local loaded = require("debrief").load()
+    vim.fn.chdir(prev_cwd)
+    vim.notify = orig_notify
+    eq(loaded, false, "default load ignores a legacy root tour")
+    contains(table.concat(load_warnings, "\n"), detached_path, "default load reports the store path missing")
+  end
   vim.fn.delete(store_repo, "rf")
   local plain_dir = vim.fn.tempname()
   vim.fn.mkdir(plain_dir, "p")
@@ -2096,7 +2139,6 @@ local function main()
   write_tour("Round one")
 
   -- opts.agent.tool names the direct adapter: accepted without a warning.
-  -- The old opts.sidekick.tool still works, as a deprecated alias for it.
   local warnings = {}
   local orig_notify = vim.notify
   vim.notify = function(msg)
@@ -2113,10 +2155,11 @@ local function main()
   require("debrief").setup({ agent = { timeout = 30 } })
   eq(#warnings, 0, "numeric agent timeout accepted without warning")
   warnings = {}
-  require("debrief").setup({ sidekick = { tool = "claude" } })
+  ---@diagnostic disable-next-line: param-type-mismatch
+  require("debrief").setup({ agent = { tool = "opencode" }, sidekick = { tool = "claude" } })
+  contains(table.concat(warnings, "\n"), "Unknown debrief option(s): sidekick", "sidekick option warns as unknown")
+  eq(agent_mod.resolve_agent(), "opencode", "sidekick option does not override agent")
   vim.notify = orig_notify
-  contains(warnings[1] or "", "sidekick is deprecated", "sidekick option warns as deprecated")
-  eq(agent_mod.resolve_agent(), "claude", "deprecated sidekick option still names the adapter")
   eq(agent_mod.agent_scope("nosuchagent"), nil, "unknown agent has no permission scope")
   contains(agent_mod.agent_scope("copilot") or "", "write(tour file)", "copilot scope names the narrowed grant")
   eq((agent_mod.agent_scope("opencode") or ""):find("--auto", 1, true), nil, "opencode scope names no auto grant")
