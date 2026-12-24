@@ -558,7 +558,20 @@ local function jump(opts)
   end
   local target = landing_window()
   local bufnr = vim.fn.bufadd(loc.abs_path)
-  vim.api.nvim_win_set_buf(target, bufnr)
+  local set_ok = pcall(vim.api.nvim_win_set_buf, target, bufnr)
+  if not set_ok then
+    local split_ok = pcall(vim.cmd, "vsplit")
+    if not split_ok then
+      notify("Could not open " .. loc.file .. " in a code window", vim.log.levels.ERROR)
+      return false
+    end
+    target = vim.api.nvim_get_current_win()
+    local retried = pcall(vim.api.nvim_win_set_buf, target, bufnr)
+    if not retried then
+      notify("Could not open " .. loc.file .. " in a code window", vim.log.levels.ERROR)
+      return false
+    end
+  end
   vim.api.nvim_set_current_win(target)
   local last = math.max(1, vim.api.nvim_buf_line_count(bufnr))
   -- Agent line numbers can drift past the file end; clamp before marking.
