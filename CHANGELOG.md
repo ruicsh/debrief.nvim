@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.1](https://github.com/ruicsh/debrief.nvim/compare/v1.10.0...v1.10.1) (2026-12-24)
+
+
+### Performance Improvements
+
+* **debrief:** exclude lockfiles from the request prompt diff ([450c3f0](https://github.com/ruicsh/debrief.nvim/commit/450c3f03c1890cdb07957cb4318c4974739c4d9c))
+
 ## [1.10.0](https://github.com/ruicsh/debrief.nvim/compare/v1.9.0...v1.10.0) (2026-12-24)
 
 
