@@ -1,5 +1,7 @@
 local M = {}
 
+local uv = vim.uv or vim.loop
+
 ---@type boolean
 local silent = false
 ---@type boolean
@@ -31,8 +33,9 @@ function M.notify(msg, level)
   vim.notify(msg, level, { title = "debrief.nvim" })
 end
 
----Echo one diagnostic line into the message history when `opts.debug` is
----on, so it stays readable in `:messages` after the fact. `nvim_echo` with
+---Echo one timestamped (`HH:MM:SS.mmm`, local wall clock) diagnostic line
+---into the message history when `opts.debug` is on, so it stays readable
+---in `:messages` after the fact. `nvim_echo` with
 ---history on purpose: a custom `vim.notify` (noice and friends) must not
 ---swallow the lines the user turned debug on to see, and `opts.silent`
 ---does not mute them either. No-op when debug is off, so call sites log
@@ -42,7 +45,12 @@ function M.debug(msg)
   if not debug_on then
     return
   end
-  local line = "[debrief] " .. msg
+  local sec, usec = uv.gettimeofday()
+  local ms = math.floor(usec / 1000)
+  ---@type string
+  local hms = os.date("%H:%M:%S", sec)
+  local timestamp = string.format("%s.%03d", hms, ms)
+  local line = "[" .. timestamp .. "] [debrief] " .. msg
   if vim.in_fast_event() then
     vim.schedule(function()
       vim.api.nvim_echo({ { line, "Comment" } }, true, {})

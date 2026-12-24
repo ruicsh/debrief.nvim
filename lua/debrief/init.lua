@@ -418,8 +418,9 @@ end
 ---agent with a function that receives the prompt. `request.base` names the
 ---ref a round is diffed against (an explicit `:Debrief request <base>` arg
 ---wins; the upstream is the default). `silent` mutes info and warnings;
----errors still show. `debug` echoes diagnostic lines (loads, watches,
----requests, steps, agent spawn/exit/output) to `:messages`.
+---errors still show. `debug` echoes `HH:MM:SS.mmm`-timestamped diagnostic
+---lines (loads, watches, requests, steps, agent spawn/exit/output) to
+---`:messages`.
 ---The caller's table is never mutated.
 function M.setup(opts)
   -- plugin/debrief.lua calls setup() with no opts after the user's

@@ -2023,6 +2023,11 @@ local function main()
   require("debrief.notify").debug("debug-marker-on")
   local messages = vim.api.nvim_exec2("messages", { output = true }).output
   contains(messages, "[debrief] debug-marker-on", "debug line lands in :messages even when silent")
+  eq(
+    messages:find("%[%d%d:%d%d:%d%d%.%d%d%d%] %[debrief%] debug%-marker%-on") ~= nil,
+    true,
+    "debug line carries an HH:MM:SS.mmm timestamp"
+  )
   require("debrief")._command({ "path" })
   messages = vim.api.nvim_exec2("messages", { output = true }).output
   contains(messages, "command: path", "commands log to :messages when debug is on")

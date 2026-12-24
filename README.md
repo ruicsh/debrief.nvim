@@ -71,7 +71,7 @@ After finishing a multi-file change, write the debrief to the store path shown b
 opts = {
   path = nil, -- debrief file: nil = per-(repo, branch) store under stdpath("data")/debrief/; a string is absolute or git-root-relative (~ and $ENV expanded)
   silent = false,         -- mute info/warning messages (errors still show)
-  debug = false,          -- echo diagnostic lines (loads, watches, requests, steps, agent spawn/exit/output) to :messages
+  debug = false,          -- echo HH:MM:SS.mmm-timestamped diagnostic lines (loads, watches, requests, steps, agent spawn/exit/output) to :messages
   hud = {                 -- floating HUD window
     position = "top_right", -- corner: top_right | top_left | bottom_right | bottom_left
     width = 0.42,           -- fraction of the editor width
