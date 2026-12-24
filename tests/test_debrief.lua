@@ -3429,8 +3429,11 @@ local function main()
   do
     local only_bin = vim.fn.tempname()
     vim.fn.mkdir(only_bin, "p")
-    vim.fn.writefile({ "#!/bin/sh", "exit 0" }, only_bin .. "/copilot")
-    vim.fn.setfperm(only_bin .. "/copilot", "rwxr-xr-x")
+    -- Windows finds executables through PATHEXT, so the shim needs a
+    -- recognized extension there; POSIX uses the extensionless name.
+    local copilot_name = vim.fn.has("win32") == 1 and "copilot.cmd" or "copilot"
+    vim.fn.writefile({ "#!/bin/sh", "exit 0" }, only_bin .. "/" .. copilot_name)
+    vim.fn.setfperm(only_bin .. "/" .. copilot_name, "rwxr-xr-x")
     local explicit_warns, explicit_errors = {}, 0
     local explicit_stub = {
       start = function() end,
