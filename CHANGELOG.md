@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.11.1](https://github.com/ruicsh/debrief.nvim/compare/v1.11.0...v1.11.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **debrief:** remove stale tour before runs, surface reload failures ([5e4d5e0](https://github.com/ruicsh/debrief.nvim/commit/5e4d5e05787e53893c3e1e83301280460a9c9f92))
+
 ## [1.11.0](https://github.com/ruicsh/debrief.nvim/compare/v1.10.1...v1.11.0) (2026-12-24)
 
 
