@@ -127,6 +127,10 @@ local adapters = {
     scope = "sandbox workspace-write + tour dir",
     tour_dir_flag = "--add-dir",
   },
+  -- --disable-builtin-mcps: --available-tools already excludes every MCP
+  -- tool, so builtin MCP startup is pure unused work before the first
+  -- model call. User/plugin servers have no disable-all switch upstream
+  -- (copilot-cli#5336) — per-name only.
   copilot = {
     cmd = {
       "copilot",
@@ -135,11 +139,12 @@ local adapters = {
       "{model}",
       "--no-ask-user",
       "--available-tools=apply_patch,bash,view",
+      "--disable-builtin-mcps",
       "--allow-tool=read,write({tour_path}),shell(git diff:*),shell(git status:*)",
     },
     stdin = false,
     model_flag = "--model",
-    scope = "tools: git diff/status shell, read, write(tour file)",
+    scope = "tools: git diff/status shell, read, write(tour file), no builtin MCPs",
     tour_dir_flag = "--add-dir",
   },
   antigravity = {

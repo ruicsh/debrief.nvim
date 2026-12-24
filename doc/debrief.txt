@@ -162,11 +162,11 @@ the permission grant the adapter runs with, as also named in
 `:checkhealth`.
 
 Agent           `agent.tool`  Permission scope
-------------    ------------  -----------------------------------------------------------
+------------    ------------  -----------------------------------------------------------------------
 OpenCode        "opencode"    `permissions: git diff/status, read, write(tour file) only`
 Claude Code     "claude"      `tools: git diff/status, Read, Edit(tour file)`
 Codex           "codex"       `sandbox workspace-write + tour dir`
-Copilot         "copilot"     `tools: git diff/status shell, read, write(tour file)`
+Copilot         "copilot"     `tools: git diff/status shell, read, write(tour file), no builtin MCPs`
 Antigravity     "antigravity" `accept-edits (no sandbox): edits, git diff/status`
 Grok            "grok"        `tools: git diff/status, Read, Edit(tour file)`
 Goose           "goose"       `smart_approve: developer extension (shell+files, no sandbox)`

@@ -110,6 +110,7 @@ local function permission_agent_tests(fakebin, fake_agent)
   eq(perm_delivered, true, "copilot permissions delivery succeeds")
   perm_args = table.concat(vim.fn.readfile(fakebin .. "/copilot_args_seen.txt"), "\n")
   contains(perm_args, "--available-tools=apply_patch,bash,view", "copilot exposes apply_patch/bash/view")
+  contains(perm_args, "--disable-builtin-mcps", "copilot disables builtin MCP servers")
   contains(
     perm_args,
     "--allow-tool=read,write(" .. perm_tour .. "),shell(git diff:*),shell(git status:*)",

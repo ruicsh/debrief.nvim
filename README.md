@@ -94,19 +94,19 @@ opts = {
 
 `:Debrief request` spawns one of these CLIs headless in a fresh session. With `agent.tool` unset, the first installed wins, in table order; pin one by setting `agent.tool`. The scope column is the permission grant the adapter runs with, as also named in `:checkhealth`.
 
-| Agent       | `agent.tool`    | Permission scope                                            |
-| ----------- | --------------- | ----------------------------------------------------------- |
-| Antigravity | `"antigravity"` | `accept-edits (no sandbox): edits, git diff/status`            |
-| Claude Code | `"claude"`      | `tools: git diff/status, Read, Edit(tour file)`                |
-| Codex       | `"codex"`       | `sandbox workspace-write + tour dir`                           |
-| Copilot     | `"copilot"`     | `tools: git diff/status shell, read, write(tour file)`         |
-| Grok        | `"grok"`        | `tools: git diff/status, Read, Edit(tour file)`                |
-| Goose       | `"goose"`       | `smart_approve: developer extension (shell+files, no sandbox)` |
-| Kiro        | `"kiro"`        | `trusted read/write tools, default git shell (no path scope)`  |
-| Muse        | `"muse"`        | `exec: approvals disabled, sandbox on (no path scope)`         |
-| OpenCode    | `"opencode"`    | `permissions: git diff/status, read, write(tour file) only`    |
-| Pi          | `"pi"`          | `tools: read, bash, write (no sandbox)`                        |
-| Qwen        | `"qwen"`        | `tools: git diff/status, Read, Edit(tour file)`                |
+| Agent       | `agent.tool`    | Permission scope                                                        |
+| ----------- | --------------- | ----------------------------------------------------------------------- |
+| Antigravity | `"antigravity"` | `accept-edits (no sandbox): edits, git diff/status`                     |
+| Claude Code | `"claude"`      | `tools: git diff/status, Read, Edit(tour file)`                         |
+| Codex       | `"codex"`       | `sandbox workspace-write + tour dir`                                    |
+| Copilot     | `"copilot"`     | `tools: git diff/status shell, read, write(tour file), no builtin MCPs` |
+| Grok        | `"grok"`        | `tools: git diff/status, Read, Edit(tour file)`                         |
+| Goose       | `"goose"`       | `smart_approve: developer extension (shell+files, no sandbox)`          |
+| Kiro        | `"kiro"`        | `trusted read/write tools, default git shell (no path scope)`           |
+| Muse        | `"muse"`        | `exec: approvals disabled, sandbox on (no path scope)`                  |
+| OpenCode    | `"opencode"`    | `permissions: git diff/status, read, write(tour file) only`             |
+| Pi          | `"pi"`          | `tools: read, bash, write (no sandbox)`                                 |
+| Qwen        | `"qwen"`        | `tools: git diff/status, Read, Edit(tour file)`                         |
 
 ## Commands
 
