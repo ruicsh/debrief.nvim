@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.12.0](https://github.com/ruicsh/debrief.nvim/compare/v1.11.2...v1.12.0) (2026-12-24)
+
+
+### Features
+
+* **debrief:** restrict auto-detection to verified scoped adapters ([a072416](https://github.com/ruicsh/debrief.nvim/commit/a072416f5f3ef613619125dcc15b5ee46a8460c5))
+
+
+### Bug Fixes
+
+* **debrief:** fall back to vsplit when code window rejects buffer ([656dd58](https://github.com/ruicsh/debrief.nvim/commit/656dd58a41a7b653a3e1b95751bc2f5a38727fb9))
+
 ## [1.11.2](https://github.com/ruicsh/debrief.nvim/compare/v1.11.1...v1.11.2) (2026-12-24)
 
 
