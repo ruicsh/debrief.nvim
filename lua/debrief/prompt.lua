@@ -66,31 +66,139 @@ local function cap_lines(out)
   return lines
 end
 
----Changed files in `root`, one `git status --porcelain` line each, capped.
+---Lockfile basenames kept out of the baked diff: a dependency bump churns
+---thousands of generated lines that eat the numbered-diff cap and the
+---10,000-change bake budget while offering no line worth anchoring. They
+---stay named in their own prompt section, so a bump remains visible
+---without the agent being asked to analyze them.
+local LOCKFILE_NAMES = {
+  "Cargo.lock",
+  "Gemfile.lock",
+  "Pipfile.lock",
+  "bun.lock",
+  "bun.lockb",
+  "composer.lock",
+  "flake.lock",
+  "go.sum",
+  "mix.lock",
+  "npm-shrinkwrap.json",
+  "package-lock.json",
+  "pdm.lock",
+  "pnpm-lock.yaml",
+  "poetry.lock",
+  "pubspec.lock",
+  "uv.lock",
+  "yarn.lock",
+}
+
+---@type table<string, boolean>
+local lockfile_names = {}
+for _, name in ipairs(LOCKFILE_NAMES) do
+  lockfile_names[name] = true
+end
+
+---Git pathspec excludes for every lockfile basename, at the repository
+---root and at any depth (a bare `**/name` misses root-level files).
+---@type string[]
+local lockfile_excludes = {}
+for _, name in ipairs(LOCKFILE_NAMES) do
+  table.insert(lockfile_excludes, ":(exclude)" .. name)
+  table.insert(lockfile_excludes, ":(exclude)**/" .. name)
+end
+
+---Whether `path`'s basename is a lockfile name.
+---@param path string
+---@return boolean
+local function is_lockfile(path)
+  return lockfile_names[path:match("[^/]+$") or ""] == true
+end
+
+---The path one changed-files line names: the last tab field for
+---`--name-status` (`R100 old new`), else the text after the two status
+---columns for porcelain (`XY path`, `XY old -> new`, new path wins).
+---Surrounding quotes go, so a quoted lockfile path still matches.
+---@param line string
+---@return string
+local function changed_line_path(line)
+  local path = line
+  if line:find("\t", 1, true) then
+    path = line:match("[^\t]+$") or line
+  elseif #line > 3 then
+    path = line:sub(4)
+    path = path:match("^.* %-> (.+)$") or path
+  end
+  return (path:gsub('^"', ""):gsub('"$', ""))
+end
+
+---Split changed-file lines into lockfile lines and the rest, each capped
+---by `cap_lines`: lockfiles get their own prompt section instead of
+---spending main-list slots. Classification is by the new path: renaming
+---a file onto a lockfile name makes it a lockfile here.
+---@param out string[]|nil
+---@return string[] main
+---@return string[] lockfiles
+local function split_lockfiles(out)
+  local main, lockfiles = {}, {}
+  for _, line in ipairs(out or {}) do
+    if is_lockfile(changed_line_path(line)) then
+      table.insert(lockfiles, line)
+    else
+      table.insert(main, line)
+    end
+  end
+  return cap_lines(main), cap_lines(lockfiles)
+end
+
+---Append one changed-files section (main list, then its lockfiles under
+---their own excluded heading) to `lines`.
+---@param lines string[]
+---@param heading string
+---@param main string[]
+---@param lockfiles string[]
+local function append_changed_files(lines, heading, main, lockfiles)
+  if #main > 0 then
+    table.insert(lines, "")
+    table.insert(lines, heading)
+    vim.list_extend(lines, main)
+  end
+  if #lockfiles > 0 then
+    table.insert(lines, "")
+    table.insert(
+      lines,
+      "Lockfiles changed (excluded from the diff; do not inspect them, exclude these paths from any diff you run yourself, and give them no step):"
+    )
+    vim.list_extend(lines, lockfiles)
+  end
+end
+
+---Changed files in `root`, one `git status --porcelain` line each, capped,
+---lockfiles split into their own list (see `split_lockfiles`).
 ---`--find-renames` keeps a staged rename paired (`R  old -> new`) even
 ---under a `diff.renames=false` config, where it would read as a separate
 ---delete plus add. Empty outside a repository or on a clean tree; the
 ---agent still runs its own git commands.
 ---@param root string
----@return string[]
+---@return string[] main
+---@return string[] lockfiles
 local function changed_files(root)
   local out = git_lines(root, { "status", "--porcelain", "--find-renames" })
-  return out and cap_lines(out) or {}
+  return split_lockfiles(out)
 end
 
 ---Files changed vs `base` (`git diff --name-status --find-renames
----base...HEAD`), capped; this is what names a committed round, where
----status alone is clean. `--name-status` (not `--name-only`) plus explicit
----rename detection keeps both paths of a rename (`R100 old new`) instead
----of a bare new name — or, with renames off, an unrelated-looking add and
----delete.
+---base...HEAD`), capped, lockfiles split likewise; this is what names a
+---committed round, where status alone is clean. `--name-status` (not
+---`--name-only`) plus explicit rename detection keeps both paths of a
+---rename (`R100 old new`) instead of a bare new name — or, with renames
+---off, an unrelated-looking add and delete.
 ---@param root string
 ---@param base string
----@return string[]
+---@return string[] main
+---@return string[] lockfiles
 local function changed_vs_base(root, base)
   local out =
     git_lines(root, { "diff", "--name-status", "--find-renames", "--no-color", "--no-ext-diff", base .. "...HEAD" })
-  return out and cap_lines(out) or {}
+  return split_lockfiles(out)
 end
 
 ---Old/new start lines of one unified-diff hunk header (`@@ -a[,n] +b[,m] @@`):
@@ -134,11 +242,12 @@ local NUMBERED_DIFF_MAX_CHANGES = 10000
 ---at its old number) and the `@@` headers dropped: the agent copies numbers
 ---instead of doing hunk-offset math, which is where off-by-N drift starts.
 ---File headers (`diff --git` lines) stay so hunks keep their file; other
----metadata (`index`, `---`, `+++`, mode lines) drops. Capped at
----NUMBERED_DIFF_CAP lines with the overflow named. Empty when git cannot
----answer or the diff is empty.
+---metadata (`index`, `---`, `+++`, mode lines) drops. Lockfiles are kept
+---out by pathspec, so they neither spend the cap below nor count toward
+---the oversized-skip budget. Capped at NUMBERED_DIFF_CAP lines with the
+---overflow named. Empty when git cannot answer or the diff is empty.
 ---@param root string
----@param args string[] full `git diff` argv (without `git -C root`), carrying `--no-color`/`--no-ext-diff` so parsing never sees ANSI codes or an external diff driver
+---@param args string[] full `git diff` argv (without `git -C root`, without a pathspec), carrying `--no-color`/`--no-ext-diff` so parsing never sees ANSI codes or an external diff driver; the lockfile excludes are appended after `--`
 ---@param range_text string diff command text named in the truncation/skip markers
 ---@param range_ref string diff range (`HEAD`, `base...HEAD`) the `--shortstat` precheck measures
 ---@return string[]
@@ -146,7 +255,9 @@ local function numbered_diff_lines(root, args, range_text, range_ref)
   -- Size precheck on the one-line `--shortstat` summary: an oversized diff
   -- returns just its skip marker, so the full capture below stays bounded
   -- by NUMBERED_DIFF_MAX_CHANGES changed lines however huge the round is.
-  local stat_lines = git_lines(root, { "diff", "--shortstat", range_ref })
+  local stat_args = { "diff", "--shortstat", range_ref, "--" }
+  vim.list_extend(stat_args, lockfile_excludes)
+  local stat_lines = git_lines(root, stat_args)
   if stat_lines then
     local stat_text = table.concat(stat_lines, " ")
     local insertions = tonumber(stat_text:match("(%d+) insertion")) or 0
@@ -157,7 +268,11 @@ local function numbered_diff_lines(root, args, range_text, range_ref)
       }
     end
   end
-  local raw = git_lines(root, args)
+  local diff_args = {}
+  vim.list_extend(diff_args, args)
+  table.insert(diff_args, "--")
+  vim.list_extend(diff_args, lockfile_excludes)
+  local raw = git_lines(root, diff_args)
   if not raw then
     return {}
   end
@@ -238,13 +353,13 @@ end
 function M.build(path, root, base)
   local base_ref = M.resolve_base(root, base)
   local meta = tour_mod.meta(root, base_ref)
-  local inspect_line = "Inspect the changes yourself (the full git diff --find-renames HEAD hunks for the files listed below "
-    .. "plus any untracked files; read an untracked file only as far as needed to quote its anchors). "
+  local inspect_line = "Inspect the changes yourself (the full git diff --find-renames HEAD hunks for the files listed below, excluding lockfiles, "
+    .. "plus any untracked files; lockfiles are listed separately below, get no steps, and must not be inspected — exclude those exact paths from any git diff you run yourself; read an untracked file only as far as needed to quote its anchors). "
     .. "Do not read whole changed files just to count lines. Then write this JSON:"
   if base_ref then
     inspect_line = "Inspect the changes yourself (the full git diff --find-renames "
       .. base_ref
-      .. "...HEAD hunks, plus any uncommitted changes; read an untracked file only as far as needed to quote its anchors). "
+      .. "...HEAD hunks, plus any uncommitted changes, excluding lockfiles; lockfiles are listed separately below, get no steps, and must not be inspected — exclude those exact paths from any git diff you run yourself; read an untracked file only as far as needed to quote its anchors). "
       .. "Do not read whole changed files just to count lines. Then write this JSON:"
   end
   local meta_rule = "- Copy the meta fields (timestamp, repo, branch, head"
@@ -292,27 +407,26 @@ function M.build(path, root, base)
     '- For a deleted file, omit anchor and line/end_line and set "kind": "deleted" with its old path.',
     "- Work fast: batch independent git/read calls into single parallel blocks (one block of reads, not one file per turn), run the full diff once, and don't re-run the git status/--name-status listings already given below.",
     "- why is one sentence on the reason for the change, not a restatement of the code.",
-    "- Cover every behavior-meaningful change. Fold mechanical companions into the step they support as also entries (each with its own anchor and hinted file/line/end_line) and name the folded group in its why: tests for one behavior are also entries of the behavior's step, docs/config for one change likewise, and pure formatting, generated files, and lockfiles get no entry unless they change behavior. also entries are annex stops the reader visits on request; the step's file is where the walk lands. Deleted and renamed files always get their own step. No waypoints for unchanged code.",
-    '- kind labels the step role ("entry", "core", "support", "test", "config", "docs"); include old_file only for a renamed file, and never skip a deleted or renamed file.',
+    "- Cover every behavior-meaningful change. Fold mechanical companions into the step they support as also entries (each with its own anchor and hinted file/line/end_line) and name the folded group in its why: tests for one behavior are also entries of the behavior's step, docs/config for one change likewise, and pure formatting and generated files get no entry unless they change behavior; lockfiles likewise get no entry and are excluded from the diff above — mention a dependency bump in the summary only when its manifest (package.json, go.mod, Cargo.toml) changed. also entries are annex stops the reader visits on request; the step's file is where the walk lands. Deleted and renamed files always get their own step, except lockfiles, which get none even when deleted or renamed. No waypoints for unchanged code.",
+    '- kind labels the step role ("entry", "core", "support", "test", "config", "docs"); include old_file only for a renamed file, and never skip a deleted or renamed non-lockfile file.',
     '- for a renamed file use one step with "kind": "renamed", the new path in "file" and the old path in "old_file", lines pointing at the new file (no separate deleted step for the old path); an unstaged plain mv shows as a deletion plus an untracked file, so match those by content when they are the same file.',
     "- Write only the JSON to the file, then reply with a one-line summary of the round.",
   }
-  local changed = changed_files(root)
-  if #changed > 0 then
-    table.insert(lines, "")
-    table.insert(lines, "Changed files right now (git status --porcelain --find-renames):")
-    vim.list_extend(lines, changed)
-  end
+  local changed, changed_lockfiles = changed_files(root)
+  append_changed_files(
+    lines,
+    "Changed files right now (git status --porcelain --find-renames):",
+    changed,
+    changed_lockfiles
+  )
   if base_ref then
-    local vs_base = changed_vs_base(root, base_ref)
-    if #vs_base > 0 then
-      table.insert(lines, "")
-      table.insert(
-        lines,
-        "Changed files vs " .. base_ref .. " (git diff --name-status --find-renames " .. base_ref .. "...HEAD):"
-      )
-      vim.list_extend(lines, vs_base)
-    end
+    local vs_base, vs_base_lockfiles = changed_vs_base(root, base_ref)
+    append_changed_files(
+      lines,
+      "Changed files vs " .. base_ref .. " (git diff --name-status --find-renames " .. base_ref .. "...HEAD):",
+      vs_base,
+      vs_base_lockfiles
+    )
   end
   -- Line-numbered diff context, when git can produce it: the same ranges
   -- the inspect line names (worktree vs HEAD, or committed base...HEAD plus
@@ -327,7 +441,7 @@ function M.build(path, root, base)
     numbered_diffs[#numbered_diffs + 1] = {
       heading = "Line-numbered diff "
         .. committed_ref
-        .. " (HEAD-tree numbers already applied; '+' added, '-' deleted at old numbers):",
+        .. " (HEAD-tree numbers already applied; '+' added, '-' deleted at old numbers; lockfiles excluded):",
       lines = numbered_diff_lines(
         root,
         { "diff", "--find-renames", "--no-color", "--no-ext-diff", "-U3", committed_ref },
@@ -344,14 +458,14 @@ function M.build(path, root, base)
     )
     if #worktree_lines > 0 then
       numbered_diffs[#numbered_diffs + 1] = {
-        heading = "Line-numbered uncommitted diff vs HEAD (worktree numbers already applied; '+' added, '-' deleted at old numbers):",
+        heading = "Line-numbered uncommitted diff vs HEAD (worktree numbers already applied; '+' added, '-' deleted at old numbers; lockfiles excluded):",
         lines = worktree_lines,
       }
     end
   else
     local worktree_range = "git diff --find-renames -U3 HEAD"
     numbered_diffs[#numbered_diffs + 1] = {
-      heading = "Line-numbered diff vs HEAD (worktree numbers already applied; '+' added, '-' deleted at old numbers):",
+      heading = "Line-numbered diff vs HEAD (worktree numbers already applied; '+' added, '-' deleted at old numbers; lockfiles excluded):",
       lines = numbered_diff_lines(
         root,
         { "diff", "--find-renames", "--no-color", "--no-ext-diff", "-U3", "HEAD" },

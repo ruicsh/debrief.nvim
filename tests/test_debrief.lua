@@ -401,6 +401,118 @@ local function permission_agent_tests(fakebin, fake_agent)
   contains(perm_args, perm_tour, "opencode env layer allows the tour write")
 end
 
+---Prompt lockfile exclusion: lockfiles stay out of the baked diff
+---(neither spending the numbered cap nor tripping the oversized skip)
+---and out of the main changed-files lists, for both the worktree and a
+---committed round vs a base; they are named in their own excluded
+---section, and the prompt exempts them from the deleted/renamed step
+---rules. A top-level function (not nested in main) for the 200-local
+---limit; `run_git` is main's local fixture runner.
+---@param run_git fun(args: string[])
+local function lockfile_prompt_tests(run_git)
+  local function commit_all(repo, message)
+    run_git({ "git", "-C", repo, "add", "." })
+    run_git({
+      "git",
+      "-C",
+      repo,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-q",
+      "-m",
+      message,
+    })
+  end
+
+  local lock_repo = vim.fn.tempname()
+  vim.fn.mkdir(lock_repo, "p")
+  run_git({ "git", "init", "-q", "-b", "main", lock_repo })
+  vim.fn.writefile({ "local a = 1" }, lock_repo .. "/src.lua")
+  vim.fn.writefile({ '"lockfileVersion": 3' }, lock_repo .. "/package-lock.json")
+  vim.fn.mkdir(lock_repo .. "/sub", "p")
+  vim.fn.writefile({ "nested lock" }, lock_repo .. "/sub/yarn.lock")
+  commit_all(lock_repo, "initial")
+  vim.fn.writefile({ "local a = 1", "local function compute()", "end" }, lock_repo .. "/src.lua")
+  local lock_lines = { '"lockfileVersion": 3' }
+  for i = 2, 10002 do
+    lock_lines[i] = '"sentinel' .. i .. '": 1,'
+  end
+  vim.fn.writefile(lock_lines, lock_repo .. "/package-lock.json")
+  vim.fn.writefile({ "nested lock changed sentinel" }, lock_repo .. "/sub/yarn.lock")
+  local lock_text = prompt_mod.build(lock_repo .. "/.debrief.json", lock_repo)
+  contains(lock_text, "+2:local function compute()", "lockfile churn does not crowd out the baked diff")
+  eq(lock_text:find("sentinel10000", 1, true), nil, "baked diff carries no lockfile lines")
+  eq(lock_text:find("diff too large to bake", 1, true), nil, "lockfile churn does not trip the oversized skip")
+  contains(lock_text, "excluding lockfiles", "prompt tells the agent to exclude lockfiles from its own inspection")
+  contains(
+    lock_text,
+    "exclude those exact paths from any git diff you run yourself",
+    "prompt tells the agent to keep lockfiles out of its own diff runs"
+  )
+  contains(lock_text, "Lockfiles changed (excluded from the diff", "lockfiles get their own excluded section")
+  local lock_heading_at = lock_text:find("Lockfiles changed (excluded from the diff", 1, true)
+  local lock_name_at = lock_text:find("package-lock.json", 1, true)
+  eq(
+    lock_name_at ~= nil and lock_name_at > lock_heading_at,
+    true,
+    "root lockfile is named only under the excluded heading"
+  )
+  contains(lock_text:sub(lock_heading_at), "sub/yarn.lock", "nested lockfile is named in the excluded section")
+  contains(
+    lock_text,
+    "except lockfiles, which get none even when deleted or renamed",
+    "prompt exempts lockfiles from the deleted/renamed step rule"
+  )
+  contains(
+    lock_text,
+    "never skip a deleted or renamed non-lockfile file",
+    "prompt scopes the never-skip rule to non-lockfiles"
+  )
+
+  -- The same exclusion holds for a committed round vs a base: the
+  -- vs-base list splits lockfiles out and the committed numbered diff
+  -- carries no lockfile lines.
+  run_git({ "git", "-C", lock_repo, "checkout", "-qb", "feature" })
+  commit_all(lock_repo, "round")
+  local based_text = prompt_mod.build(lock_repo .. "/.debrief.json", lock_repo, "main")
+  contains(based_text, "+2:local function compute()", "based prompt bakes the committed diff without lockfiles")
+  eq(based_text:find("sentinel10000", 1, true), nil, "based prompt bakes no committed lockfile lines")
+  local vs_base_at = based_text:find("Changed files vs main", 1, true)
+  local based_lock_heading_at = based_text:find("Lockfiles changed (excluded from the diff", vs_base_at, true)
+  local based_lock_at = based_text:find("package-lock.json", vs_base_at, true)
+  eq(
+    based_lock_at ~= nil and based_lock_heading_at ~= nil and based_lock_at > based_lock_heading_at,
+    true,
+    "committed lockfile is named only under the excluded heading after the vs-base list"
+  )
+  vim.fn.delete(lock_repo, "rf")
+
+  -- Classification is by the new path: renaming a file onto a lockfile
+  -- name counts as a lockfile (pinned behavior).
+  local rename_lock_repo = vim.fn.tempname()
+  vim.fn.mkdir(rename_lock_repo, "p")
+  run_git({ "git", "init", "-q", "-b", "main", rename_lock_repo })
+  vim.fn.writefile({ "notes" }, rename_lock_repo .. "/notes.txt")
+  commit_all(rename_lock_repo, "initial")
+  run_git({ "git", "-C", rename_lock_repo, "mv", "notes.txt", "yarn.lock" })
+  local rename_lock_text = prompt_mod.build(rename_lock_repo .. "/.debrief.json", rename_lock_repo)
+  local rename_heading_at = rename_lock_text:find("Lockfiles changed (excluded from the diff", 1, true)
+  contains(
+    rename_lock_text:sub(rename_heading_at),
+    "notes.txt -> yarn.lock",
+    "renaming onto a lockfile name counts as a lockfile"
+  )
+  eq(
+    rename_lock_text:find("notes", 1, true) > rename_heading_at,
+    true,
+    "rename onto a lockfile name stays out of the main list"
+  )
+  vim.fn.delete(rename_lock_repo, "rf")
+end
+
 local function main()
   -- parse: the documented schema, with line numbers as numbers.
   local root = "/repo"
@@ -1507,6 +1619,9 @@ local function main()
     eq(huge_text:find("+10000:", 1, true), nil, "oversized diff prompt bakes no numbered lines")
     vim.fn.delete(huge_repo, "rf")
   end
+
+  -- prompt: lockfiles stay out of the baked diff and the main lists.
+  lockfile_prompt_tests(run_git)
 
   -- deliver: a direct agent session is a plain subprocess — a fake
   -- `opencode` on PATH stands in for the real CLI (stdin prompt, then exit).

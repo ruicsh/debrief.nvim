@@ -42,7 +42,9 @@ USAGE                                             *debrief-usage*
 
 1. Ask. `:Debrief request` prompts the agent to inspect the diff
    (the prompt bakes in a line-numbered `-U3` diff when git can
-   produce one; the agent quotes an `anchor` line from the diff and
+   produce one, lockfiles excluded — they are named in their own
+   excluded section instead, and the agent is told not to inspect
+   them; the agent quotes an `anchor` line from the diff and
    takes approximate `line`/`end_line` from the hunk headers or the
    numbered diff — no extra reads just to verify counts — and the
    viewer resolves each anchor on load) and write the debrief to
@@ -103,6 +105,11 @@ If the agent runs outside Neovim, put this in `AGENTS.md` /
       one `"kind": "renamed"` step with the new path in `file` and
       the old path in `old_file` only (no separate deleted step).
     - Cover every behavior-meaningful change.
+    - Lockfiles (`package-lock.json`, `yarn.lock`, `Cargo.lock`,
+      `go.sum`, ...) are excluded from the diff: do not inspect them
+      or make steps for them; mention a dependency bump in the
+      summary only when its manifest (`package.json`, `go.mod`,
+      `Cargo.toml`) changed.
 
 OPTIONS                                       *debrief-options*
 
@@ -207,7 +214,8 @@ COMMANDS                                      *debrief-commands*
                      git repo it includes capped changed-file lists
                      with renames paired: worktree status, plus the
                      `--name-status` diff vs `base` when one
-                     resolves).
+                     resolves; lockfiles are listed separately and
+                     excluded from the baked diff).
 :Debrief path        Show the loaded (or configured) debrief path.
 :Debrief close       Hide the HUD, forget the debrief, stop watching.
 
