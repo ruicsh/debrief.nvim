@@ -40,12 +40,18 @@ is preceded by its file icon (see `hud.devicons` under
 
 USAGE                                             *debrief-usage*
 
-1. Ask. `:Debrief request` prompts the agent to inspect the diff and
-   write the debrief to this repository-and-branch's store file under
+1. Ask. `:Debrief request` prompts the agent to inspect the diff
+   (the prompt bakes in a line-numbered `-U3` diff when git can
+   produce one; the agent quotes an `anchor` line from the diff and
+   takes approximate `line`/`end_line` from the hunk headers or the
+   numbered diff — no extra reads just to verify counts — and the
+   viewer resolves each anchor on load) and write the debrief to
+   this repository-and-branch's store file under
    `stdpath("data")/debrief/` (one waypoint per logical change —
    aim 15 steps or fewer, folding mechanical companions into the
-   steps they support as `also` annex entries — with verified line
-   numbers). Debriefs are stored per branch, so switching branches
+   steps they support as `also` annex entries — each step quoting an
+   `anchor` snippet of the code it points at, so line drift cannot
+   strand a waypoint). Debriefs are stored per branch, so switching branches
    never overwrites or squashes another branch's debrief. Delivery
    is the custom `request.sink`
    if set, else the first installed agent CLI (headless, in the
@@ -62,19 +68,41 @@ If the agent runs outside Neovim, put this in `AGENTS.md` /
     store path shown by `:Debrief path` (per repo+branch, under
     `stdpath("data")/debrief/`), copying `timestamp`/`repo`/
     `branch`/`head`/`base` from the `:Debrief prompt` output:
-    {"timestamp": 0, "repo": "abs/repo", "branch": "main",
-     "head": "abc1234", "base": "main", "title": "...",
-     "summary": "...",
-     "steps": [{"file": "repo/relative/path", "kind": "core",
-     "line": 1, "end_line": 2, "why": "one sentence"}]}
-    Order steps logically, verify every line number, keep it short
-    (one step per logical change, aim 15 or fewer; fold tests/docs/
-    config into the step they support as `also` entries, each with
-    verified lines, and name them in `why`), and
-    cover every behavior-meaningful change. For a file you deleted, use
-    `"kind": "deleted"` with its old path; for a renamed file, use
-    one `"kind": "renamed"` step with the new path in `file` and
-    the old path in `old_file` instead of skipping it.
+    {
+      "timestamp": 0, "repo": "abs/repo", "branch": "main",
+      "head": "abc1234", "base": "main", "title": "Short title",
+      "summary": "1-3 sentences on the overall change.",
+      "steps": [
+        {
+          "file": "path/to/file", "kind": "core",
+          "anchor": "exact single line of code starting the block",
+          "line": 42, "end_line": 57,
+          "why": "One sentence explaining why this change exists.",
+          "also": [
+            { "file": "path/to/test", "anchor": "exact line",
+              "line": 10, "end_line": 25 }
+          ]
+        }
+      ]
+    }
+    - Order waypoints logically (entry point -> core logic ->
+      supporting), aiming for <= 15 steps. Fold mechanical companions
+      (tests, types, docs, config) into `also`, each with its own
+      anchor, and name them in `why`.
+    - For every non-deleted step and `also` entry, set `anchor` to a
+      verbatim, trimmed single line of code from the start of the
+      target block, visible right in the `git diff` output (strip the
+      diff marker and leading indentation; for untracked files, read
+      just the block start).
+    - Use the diff hunk header (`@@ -a,b +c,d @@`) for approximate
+      `line` and `end_line` values. Do not run extra file reads just
+      to count or verify line numbers; the viewer resolves `anchor`
+      dynamically.
+    - For deleted files, omit `anchor`/`line`/`end_line` and set
+      `"kind": "deleted"` with the old path. For renamed files, use
+      one `"kind": "renamed"` step with the new path in `file` and
+      the old path in `old_file` only (no separate deleted step).
+    - Cover every behavior-meaningful change.
 
 OPTIONS                                       *debrief-options*
 
@@ -214,9 +242,11 @@ DEBRIEF FORMAT                                *debrief-format*
       "summary": "one or two sentences on the whole round",
       "steps": [
         { "file": "src/api.ts", "line": 42, "end_line": 57,
+          "anchor": "export function requireSession(req) {",
           "why": "Entry point: validate the session before routing.",
           "also": [{ "file": "test/api.test.ts", "line": 1,
-                     "end_line": 20 }] }
+                     "end_line": 20,
+                     "anchor": "describe(\"api\", () => {" }] }
       ]
     }
 
@@ -224,6 +254,24 @@ DEBRIEF FORMAT                                *debrief-format*
 `why`. `line` defaults to 1, `title` to `Debrief`; `end_line` is
 optional, `summary` tops the HUD (max 3 lines). Kept metadata:
 `timestamp`, `repo`, `branch`, `head`/`HEAD`, `base`.
+
+`anchor` (optional, steps and `also`) is the code the step points
+at, as plain text — prompt-generated tours quote one verbatim,
+trimmed line starting the block, and the parser also accepts a
+short multi-line snippet. On load the plugin searches the
+target file for it — exact consecutive lines first, then (for a
+one-line anchor) a plain substring — and picks the match nearest the
+hinted `line` when it repeats. A matched anchor replaces `line`, and
+a hinted `end_line` shifts by the same delta (span preserved, clamped
+to EOF), so drifted counts land on the quoted code. Matching ignores
+indentation and spacing runs. Omitted, junk, or unmatched anchors
+fall back silently to `line`/`end_line` as written; no schema break.
+Treesitter polish follows anchoring: when the resolved line opens a
+block declaration (function, method, class, `if`, ...) and a parser
+is available for the file, `end_line` snaps to the node's end if it
+was absent or more than 2 lines off — mid-block lines and close,
+pinned ends are left alone, and files without a parser keep their
+lines as resolved.
 
 `kind: "deleted"` is a gone file, never missing; walking counts
 it visited but lands nowhere; HUD shows `D` before the filename
@@ -234,8 +282,8 @@ it; missing if gone), `old_file` the old path; HUD shows `M`
 and `old -> new`. `"old -> new"` in `file`, or `old_file` alone,
 also marks it moved.
 
-`also` holds annex locations (`{file, line?, end_line?, kind?,
-old_file?}`; no `why` needed), shown under `why`. Step walks
+`also` holds annex locations (`{file, line?, end_line?, anchor?,
+kind?, old_file?}`; no `why` needed), shown under `why`. Step walks
 stay on the main `file`; `]f`/`[f` or `:Debrief also-next`/
 `also-prev` cycles the annex, skipping missing/deleted. Click
 lands, `<CR>` enters, `y` yanks; missing annex shows `!` and
@@ -246,8 +294,8 @@ loaded from its own repo, else stored `repo`, else the debrief
 file's directory; absolute paths as written.
 
 Lenient parsing: bare arrays, alias keys (`path`, `lnum`,
-`renamed_from`, `"deleted": true`, etc.) and numeric-string
-lines are accepted. Lines <1 clamp to 1, `end_line` before
+`renamed_from`, `"deleted": true`, `snippet`/`pattern`/`symbol` for
+`anchor`, etc.) and numeric-string lines are accepted. Lines <1 clamp to 1, `end_line` before
 `line` clamps to `line`, jumps past EOF clamp to the last line.
 
 A malformed debrief fails the load, naming the step/path.
@@ -323,9 +371,10 @@ LUA API                                          *debrief-api*
 
 Debrief: `{ title, summary?, steps, path, root, timestamp?, repo,
 branch?, head?, base? }`; step:
-`{ file, abs_path, line, end_line?, kind?, old_file?, why,
-also }`, where `also` entries are `{ file, abs_path, line,
-end_line?, kind?, old_file? }`.
+`{ file, abs_path, anchor?, line, end_line?, kind?, old_file?, why,
+also }` (with `line`/`end_line` already anchor-resolved when an
+anchor matched), where `also` entries are `{ file, abs_path,
+anchor?, line, end_line?, kind?, old_file? }`.
 `first`/`last` are `:Debrief` subcommands only.
 
 HEALTH                                      *debrief-health*

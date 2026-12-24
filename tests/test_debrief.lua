@@ -488,6 +488,177 @@ local function main()
     contains(bad_also_err3, "not a number", "parse also line error says why")
   end
 
+  do
+    -- parse: an anchor (exact quoted code) resolves line/end_line on load,
+    -- with the drifted numbers only as a proximity hint/fallback.
+    local anchor_dir = vim.fn.tempname()
+    vim.fn.mkdir(anchor_dir, "p")
+    vim.fn.writefile({
+      "alpha",
+      "  beta   gamma",
+      "delta",
+      "repeat_me",
+      "epsilon",
+      "zeta",
+      "repeat_me",
+      "eta",
+      "  total = compute_total(items) + tax",
+      "theta",
+      "first of pair",
+      "second of pair",
+      "iota",
+    }, anchor_dir .. "/main.lua")
+    local function anchor_tour(step)
+      return assert(tour_mod.parse({ steps = { step } }, anchor_dir, anchor_dir .. "/t.json"))
+    end
+    local drifted = anchor_tour({ file = "main.lua", line = 1, anchor = "theta", why = "Drifted hint." })
+    local drifted_step = assert(drifted.steps[1])
+    eq(drifted_step.line, 10, "anchor resolves a drifted line to the quoted code")
+    eq(drifted_step.end_line, nil, "single-line anchor gives no end_line")
+    eq(drifted_step.anchor, "theta", "parse keeps the anchor")
+    local pair = anchor_tour({
+      file = "main.lua",
+      line = 1,
+      end_line = 3,
+      anchor = "\n  first of pair\nsecond of pair  \n",
+      why = "Pair.",
+    })
+    local pair_step = assert(pair.steps[1])
+    eq(pair_step.line, 11, "multi-line anchor resolves to its first line")
+    eq(pair_step.end_line, 13, "hinted block span shifts with the anchor")
+    eq(pair_step.anchor, "first of pair\nsecond of pair", "anchor trims outer blank lines and space")
+    local clamped = anchor_tour({ file = "main.lua", line = 1, end_line = 99, anchor = "theta", why = "Clamp." })
+    eq(assert(clamped.steps[1]).line, 10, "anchor with a long hinted span resolves its line")
+    eq(assert(clamped.steps[1]).end_line, 13, "shifted end_line clamps to the file end")
+    local duplicate = anchor_tour({ file = "main.lua", line = 6, anchor = "repeat_me", why = "Dup." })
+    eq(assert(duplicate.steps[1]).line, 7, "duplicate anchor picks the occurrence nearest the hint")
+    local fragment = anchor_tour({ file = "main.lua", line = 1, anchor = "compute_total(items)", why = "Frag." })
+    eq(assert(fragment.steps[1]).line, 9, "substring anchor resolves inside its line")
+    local spaced = anchor_tour({ file = "main.lua", line = 1, anchor = "beta   gamma", why = "Spaced." })
+    eq(assert(spaced.steps[1]).line, 2, "anchor matching ignores indentation and spacing runs")
+    local unmatched = anchor_tour({ file = "main.lua", line = 5, end_line = 6, anchor = "not in file", why = "Miss." })
+    eq(assert(unmatched.steps[1]).line, 5, "unmatched anchor falls back to the hinted line")
+    eq(assert(unmatched.steps[1]).end_line, 6, "unmatched anchor falls back to the hinted end_line")
+    local junk = anchor_tour({ file = "main.lua", line = 3, anchor = 42, why = "Junk anchor." })
+    eq(assert(junk.steps[1]).anchor, nil, "non-string anchor drops instead of failing the load")
+    eq(assert(junk.steps[1]).line, 3, "junk anchor keeps the hinted line")
+    local blank = anchor_tour({ file = "main.lua", line = 3, anchor = "  \n ", why = "Blank anchor." })
+    eq(assert(blank.steps[1]).anchor, nil, "blank anchor drops instead of failing the load")
+    local aliased = anchor_tour({ file = "main.lua", line = 1, snippet = "delta", why = "Alias." })
+    eq(assert(aliased.steps[1]).line, 3, "snippet alias resolves like anchor")
+    eq(assert(aliased.steps[1]).anchor, "delta", "snippet alias stores as anchor")
+    local annexed = assert(tour_mod.parse({
+      steps = {
+        {
+          file = "main.lua",
+          line = 1,
+          why = "Main.",
+          also = { { file = "main.lua", line = 1, anchor = "epsilon" } },
+        },
+      },
+    }, anchor_dir, anchor_dir .. "/t.json"))
+    eq(assert(assert(annexed.steps[1]).also[1]).line, 5, "also anchor resolves like a main anchor")
+    local deleted_anchor = anchor_tour({
+      file = "main.lua",
+      line = 1,
+      anchor = "theta",
+      kind = "deleted",
+      why = "Gone.",
+    })
+    eq(assert(deleted_anchor.steps[1]).line, 1, "deleted step never resolves its anchor")
+    local renamed_anchor = anchor_tour({
+      file = "main.lua",
+      old_file = "old.lua",
+      line = 1,
+      anchor = "iota",
+      kind = "renamed",
+      why = "Moved.",
+    })
+    eq(assert(renamed_anchor.steps[1]).line, 13, "renamed step resolves its anchor in the new file")
+    contains(table.concat(hud._lines(drifted, 40), "\n"), "main.lua:10", "hud shows the resolved line")
+    vim.fn.delete(anchor_dir, "rf")
+  end
+
+  do
+    -- parse + treesitter: a resolved line on a block declaration snaps its
+    -- end_line to the node's end when end_line is absent or wildly off;
+    -- a close end_line counts as pinned, and mid-block lines never snap.
+    -- `language.add` returns nil (no throw) for a missing parser on
+    -- newer Neovim, so the guard checks the returned language, not pcall.
+    local has_treesitter, has_rust = false, false
+    if vim.treesitter ~= nil and vim.treesitter.language ~= nil and vim.treesitter.language.add ~= nil then
+      local lua_ok, lua_lang = pcall(vim.treesitter.language.add, "lua")
+      has_treesitter = lua_ok and lua_lang ~= nil
+      local rust_ok, rust_lang = pcall(vim.treesitter.language.add, "rust")
+      has_rust = rust_ok and rust_lang ~= nil
+    end
+    if has_treesitter then
+      local snap_dir = vim.fn.tempname()
+      vim.fn.mkdir(snap_dir, "p")
+      vim.fn.writefile({
+        "-- header",
+        "local function compute(value)",
+        "  if value then",
+        "    return 1",
+        "  end",
+        "  return 2",
+        "end",
+        "local function other()",
+        "  return 3",
+        "end",
+        "local plain = 1",
+      }, snap_dir .. "/snap.lua")
+      local function snap_tour(step)
+        return assert(tour_mod.parse({ steps = { step } }, snap_dir, snap_dir .. "/t.json"))
+      end
+      local unpinned = snap_tour({ file = "snap.lua", line = 2, why = "Whole function." })
+      eq(assert(unpinned.steps[1]).end_line, 7, "treesitter snap ends an unpinned function at its end")
+      local drifted = snap_tour({
+        file = "snap.lua",
+        line = 1,
+        end_line = 3,
+        anchor = "local function compute(value)",
+        why = "Drifted span.",
+      })
+      eq(assert(drifted.steps[1]).line, 2, "anchor resolves before the treesitter snap")
+      eq(assert(drifted.steps[1]).end_line, 7, "treesitter snap fixes a wildly short end_line")
+      local overshot = snap_tour({ file = "snap.lua", line = 2, end_line = 99, why = "Overshot." })
+      eq(assert(overshot.steps[1]).end_line, 7, "treesitter snap fixes a wildly overshot end_line")
+      local pinned = snap_tour({ file = "snap.lua", line = 2, end_line = 6, why = "Pinned close." })
+      eq(assert(pinned.steps[1]).end_line, 6, "treesitter snap keeps a close pinned end_line")
+      local inner_if = snap_tour({ file = "snap.lua", line = 3, why = "Inner if." })
+      eq(assert(inner_if.steps[1]).end_line, 5, "treesitter snap ends an if block at its end")
+      local middle = snap_tour({ file = "snap.lua", line = 4, end_line = 4, anchor = "return 1", why = "Mid." })
+      eq(assert(middle.steps[1]).end_line, 4, "treesitter snap never fires mid-block")
+      local gone = snap_tour({ file = "gone.lua", line = 2, why = "Missing file." })
+      eq(assert(gone.steps[1]).end_line, nil, "missing file keeps its unpinned end_line")
+      if has_rust then
+        -- Rust spellings: `fn` is a `function_item` (suffix rule),
+        -- `if` is an `if_expression` (exact block type), and the struct
+        -- literal line is a `let_declaration` (suffix rule) wrapping the
+        -- `struct_expression` — the declaration end is the snap target.
+        vim.fn.writefile({
+          "fn main() {",
+          "  if true {",
+          "    let a = 1;",
+          "  }",
+          "  let x = Foo {",
+          "    a: 1,",
+          "    b: 2,",
+          "  };",
+          "}",
+        }, snap_dir .. "/main.rs")
+        local rust_fn = snap_tour({ file = "main.rs", line = 1, why = "Rust fn." })
+        eq(assert(rust_fn.steps[1]).end_line, 9, "treesitter snap ends a Rust function_item at its end")
+        local rust_if = snap_tour({ file = "main.rs", line = 2, why = "Rust if." })
+        eq(assert(rust_if.steps[1]).end_line, 4, "treesitter snap ends a Rust if_expression at its end")
+        local rust_struct = snap_tour({ file = "main.rs", line = 5, why = "Struct literal." })
+        eq(assert(rust_struct.steps[1]).end_line, 8, "treesitter snap ends a Rust let_declaration at its end")
+      end
+      vim.fn.delete(snap_dir, "rf")
+    end
+  end
+
   -- parse: stored meta (timestamp/repo/branch/head, HEAD alias) is kept;
   -- junk meta drops to nil instead of failing a load whose steps are fine.
   local meta_tour = assert(tour_mod.parse({
@@ -1109,10 +1280,29 @@ local function main()
   contains(text, "entry point first", "prompt demands logical order")
   contains(text, "One waypoint per logical change", "prompt asks for logical-change steps, not per-file steps")
   contains(text, "Do not read whole changed files", "prompt limits reads to hunk context")
-  contains(text, "never read whole changed files", "prompt rule forbids whole-file reads")
+  contains(text, "read an untracked file only as far as needed to quote its anchors", "prompt limits untracked reads")
   contains(text, "15 steps or fewer", "prompt gives a soft step target")
   contains(text, "Fold mechanical companions", "prompt folds tests/docs/config into supporting steps")
   contains(text, '"also"', "prompt schema carries also annex entries")
+  contains(text, '"anchor"', "prompt schema carries anchor")
+  contains(text, "1-3 sentences on the overall change", "prompt schema asks for a 1-3 sentence summary")
+  contains(
+    text,
+    '"anchor": "exact single line of code starting the block"',
+    "prompt schema carries a single-line anchor"
+  )
+  contains(text, "verbatim, trimmed single line", "prompt asks for a verbatim trimmed anchor")
+  contains(text, "approximate line and end_line values", "prompt takes approximate lines from the diff")
+  contains(
+    text,
+    "Do not run extra file reads just to count or verify line numbers",
+    "prompt forbids verification reads"
+  )
+  contains(text, "viewer resolves anchor dynamically", "prompt says the viewer resolves anchors")
+  contains(text, "omit anchor and line/end_line", "prompt says deleted steps omit anchor and lines")
+  eq(text:find("nl -ba", 1, true), nil, "prompt no longer asks for nl verification")
+  eq(text:find("grep -n", 1, true), nil, "prompt no longer asks for grep verification")
+  eq(text:find("Verify every claimed line", 1, true), nil, "prompt no longer requires line verification")
   contains(text, "annex stops", "prompt names also as opt-in annex stops")
   contains(text, "as also entries", "prompt folds companions into also entries")
   eq(text:find("One waypoint per changed file", 1, true), nil, "prompt no longer mandates a step per file")
@@ -1147,6 +1337,7 @@ local function main()
   local based_text = prompt_mod.build(base_repo .. "/.debrief.json", base_repo, "main")
   contains(based_text, '"base": "main"', "prompt stamps the explicit base")
   contains(based_text, "git diff --find-renames main...HEAD", "prompt inspects against the base")
+  eq(based_text:find("Line-numbered diff", 1, true), nil, "clean tree prompt carries no numbered diff section")
   local invalid_base_text = prompt_mod.build(base_repo .. "/.debrief.json", base_repo, "--upload-pack=touch")
   contains(invalid_base_text, '"base": null', "option-shaped base is dropped")
   eq(invalid_base_text:find("--upload-pack", 1, true), nil, "invalid base never reaches the prompt")
@@ -1194,6 +1385,127 @@ local function main()
     contains(committed_text, "R100\told.lua\tnew.lua", "prompt lists a committed rename with both paths")
     contains(committed_text, "old_file", "prompt tells the agent the renamed step shape")
     vim.fn.delete(rename_repo, "rf")
+  end
+
+  -- prompt: the baked diff is line-numbered for the new file (added/context
+  -- at their own numbers, deleted at old numbers, no @@ headers to count
+  -- from), for the worktree diff, the committed base diff, and any
+  -- uncommitted diff layered on a based round.
+  do
+    local diff_repo = vim.fn.tempname()
+    vim.fn.mkdir(diff_repo, "p")
+    run_git({ "git", "init", "-q", "-b", "main", diff_repo })
+    vim.fn.writefile({
+      "local function loaded() -- current step (1 when no debrief loaded)",
+      "local b = 2",
+      "local c = 3",
+      "local d = 4",
+      "local e = 5",
+    }, diff_repo .. "/src.lua")
+    run_git({ "git", "-C", diff_repo, "add", "." })
+    run_git({
+      "git",
+      "-C",
+      diff_repo,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    })
+    vim.fn.writefile({
+      "local function loaded() -- current step (1 when no debrief loaded)",
+      "local function compute()",
+      "  return 2",
+      "end",
+      "local c = 3",
+      "local d = 4",
+      "local e = 5",
+    }, diff_repo .. "/src.lua")
+    -- Forced color output must not break the numbered-diff parse.
+    run_git({ "git", "-C", diff_repo, "config", "color.diff", "always" })
+    local worktree_text = prompt_mod.build(diff_repo .. "/.debrief.json", diff_repo)
+    run_git({ "git", "-C", diff_repo, "config", "--unset", "color.diff" })
+    contains(worktree_text, "Line-numbered diff vs HEAD (worktree numbers", "prompt bakes a numbered worktree diff")
+    contains(worktree_text, " 1:local function loaded()", "numbered diff numbers context lines")
+    contains(worktree_text, "+2:local function compute()", "numbered diff numbers added lines")
+    contains(worktree_text, "+3:  return 2", "numbered diff keeps added line text verbatim")
+    contains(worktree_text, "-2:local b = 2", "numbered diff numbers deleted lines at old numbers")
+    eq(worktree_text:find("@@ -1,", 1, true), nil, "numbered diff carries no raw hunk headers")
+    run_git({ "git", "-C", diff_repo, "checkout", "-qb", "feature" })
+    run_git({ "git", "-C", diff_repo, "add", "." })
+    run_git({
+      "git",
+      "-C",
+      diff_repo,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-q",
+      "-m",
+      "change",
+    })
+    local committed_text = prompt_mod.build(diff_repo .. "/.debrief.json", diff_repo, "main")
+    contains(
+      committed_text,
+      "Line-numbered diff main...HEAD (HEAD-tree numbers",
+      "based prompt labels its committed diff by tree"
+    )
+    contains(committed_text, "+2:local function compute()", "based prompt bakes a numbered committed diff")
+    eq(
+      committed_text:find("Line-numbered uncommitted diff", 1, true),
+      nil,
+      "clean worktree adds no uncommitted numbered diff"
+    )
+    vim.fn.writefile({
+      "local function loaded() -- current step (1 when no debrief loaded)",
+      "local function compute()",
+      "  return 2",
+      "end",
+      "local c = 3",
+      "local d = 4",
+      "local e = 5",
+      "local f = 6",
+    }, diff_repo .. "/src.lua")
+    local uncommitted_text = prompt_mod.build(diff_repo .. "/.debrief.json", diff_repo, "main")
+    contains(uncommitted_text, "Line-numbered uncommitted diff", "based prompt bakes a numbered uncommitted diff")
+    contains(uncommitted_text, "+8:local f = 6", "uncommitted numbered diff numbers the appended line")
+    vim.fn.delete(diff_repo, "rf")
+
+    -- An oversized diff is skipped by name instead of being baked: the
+    -- prompt keeps the range to inspect and carries no numbered lines.
+    local huge_repo = vim.fn.tempname()
+    vim.fn.mkdir(huge_repo, "p")
+    run_git({ "git", "init", "-q", "-b", "main", huge_repo })
+    vim.fn.writefile({ "one" }, huge_repo .. "/big.lua")
+    run_git({ "git", "-C", huge_repo, "add", "." })
+    run_git({
+      "git",
+      "-C",
+      huge_repo,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    })
+    local huge_lines = { "one" }
+    for i = 2, 10002 do
+      huge_lines[i] = "local x" .. i .. " = 1"
+    end
+    vim.fn.writefile(huge_lines, huge_repo .. "/big.lua")
+    local huge_text = prompt_mod.build(huge_repo .. "/.debrief.json", huge_repo)
+    contains(huge_text, "diff too large to bake", "oversized diff prompt names the skipped bake")
+    eq(huge_text:find("+10000:", 1, true), nil, "oversized diff prompt bakes no numbered lines")
+    vim.fn.delete(huge_repo, "rf")
   end
 
   -- deliver: a direct agent session is a plain subprocess — a fake
@@ -1800,6 +2112,15 @@ local function main()
   eq(#marks, 1, "out-of-range step still highlights")
   eq(marks[1][2], 4, "out-of-range highlight starts on the last row")
   eq(marks[1][4].end_row, 4, "out-of-range highlight ends on the last row")
+  -- anchor resolution on load: a drifted hint line lands on the quoted code.
+  vim.fn.writefile({
+    vim.fn.json_encode({
+      title = "Anchored",
+      steps = { { file = "a.ts", line = 1, anchor = "four", why = "Drifted hint." } },
+    }),
+  }, dir .. "/anchor.json")
+  eq(ar.load(dir .. "/anchor.json"), true, "load tolerates a drifted hint with an anchor")
+  eq(vim.api.nvim_win_get_cursor(0)[1], 4, "anchor tour lands on the quoted line despite the hint")
   eq(ar.load(dir .. "/.debrief.json"), true, "reload the two-step tour after out-of-range check")
   ar.next()
   eq(ar.current(), 2, "restored to step 2 after out-of-range check")

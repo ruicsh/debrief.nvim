@@ -1,9 +1,12 @@
 local M = {}
 
+local locate = require("debrief.locate")
+
 ---@class DebriefAlso
 ---@field file string annex path as written in the tour (relative to the tour root unless absolute)
 ---@field abs_path string absolute path the HUD jumps to
----@field line number first line to visit, >= 1
+---@field anchor? string verbatim code snippet the line resolved from on load; nil when absent or junk
+---@field line number first line to visit, >= 1 (resolved from `anchor` when one matches, else the hinted line)
 ---@field end_line? number last line of the changed block; nil for a single line
 ---@field kind? string annex role as written ("deleted" for a removed file, "renamed" for a moved one), nil when absent
 ---@field old_file? string for a moved annex entry, the path the file moved from; nil otherwise
@@ -11,7 +14,8 @@ local M = {}
 ---@class DebriefStep
 ---@field file string path as written in the tour (relative to the tour root unless absolute)
 ---@field abs_path string absolute path the HUD jumps to
----@field line number first line to visit, >= 1
+---@field anchor? string verbatim code snippet the line resolved from on load; nil when absent or junk
+---@field line number first line to visit, >= 1 (resolved from `anchor` when one matches, else the hinted line)
 ---@field end_line? number last line of the changed block; nil for a single line
 ---@field kind? string step role as written ("deleted" for a removed file, "renamed" for a moved one), nil when absent
 ---@field old_file? string for a moved step, the path the file moved from (drives the HUD M/arrow even when `kind` names another role); nil otherwise
@@ -571,6 +575,23 @@ local function old_file_of(raw, file)
   return old_file
 end
 
+---Anchor snippet of a raw location (`anchor`, or the spellings agents reach
+---for), trimmed of outer whitespace, or nil when absent, blank, or not text:
+---junk drops instead of failing a load the hinted lines themselves are fine.
+---@param raw table
+---@return string|nil
+local function anchor_of(raw)
+  local value = pick(raw, { "anchor", "snippet", "pattern", "symbol" })
+  if type(value) ~= "string" then
+    return nil
+  end
+  local anchor = value:gsub("^%s+", ""):gsub("%s+$", "")
+  if anchor == "" then
+    return nil
+  end
+  return anchor
+end
+
 ---Resolve one raw location (a step's main file, or an `also` entry) whose
 ---`file` the caller already validated: clamped lines, normalized kind and
 ---old_file, arrow-form renames split, path resolved against `root`.
@@ -593,6 +614,7 @@ local function location_of(raw, file, at, root)
   if end_line and end_line < line then
     end_line = line
   end
+  local anchor = anchor_of(raw)
   local kind = kind_of(raw)
   local old_file = old_file_of(raw, file)
   if kind == "renamed" then
@@ -614,6 +636,7 @@ local function location_of(raw, file, at, root)
   return {
     file = file,
     abs_path = normalize(abs_path),
+    anchor = anchor,
     line = line,
     end_line = end_line,
     kind = kind,
@@ -730,6 +753,11 @@ function M.parse(data, root, path)
     end
     steps[#steps + 1] = step
   end
+  -- Anchors and the Treesitter snap resolve here, on load (via `read` or a
+  -- direct parse): a matched anchor replaces its drifted hinted lines, then
+  -- a block declaration whose guessed end is absent or wildly off snaps
+  -- whole. Unmatched hints pass through unchanged.
+  locate.resolve(steps)
   if type(title) ~= "string" or title == "" then
     title = "Debrief"
   end
