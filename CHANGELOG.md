@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.0](https://github.com/ruicsh/debrief.nvim/compare/v1.9.0...v1.10.0) (2026-12-24)
+
+
+### Features
+
+* **debrief:** anchor-resolve step lines and bake numbered diffs ([2e79bcb](https://github.com/ruicsh/debrief.nvim/commit/2e79bcba49b73dcceed269a88ca5d10cadd96313))
+
 ## [1.9.0](https://github.com/ruicsh/debrief.nvim/compare/v1.8.0...v1.9.0) (2026-12-23)
 
 
