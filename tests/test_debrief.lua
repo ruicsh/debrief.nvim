@@ -460,7 +460,7 @@ local function lockfile_prompt_tests(run_git)
     true,
     "root lockfile is named only under the excluded heading"
   )
-  contains(lock_text:sub(lock_heading_at), "sub/yarn.lock", "nested lockfile is named in the excluded section")
+  contains(lock_text:sub(assert(lock_heading_at)), "sub/yarn.lock", "nested lockfile is named in the excluded section")
   contains(
     lock_text,
     "except lockfiles, which get none even when deleted or renamed",
@@ -501,7 +501,7 @@ local function lockfile_prompt_tests(run_git)
   local rename_lock_text = prompt_mod.build(rename_lock_repo .. "/.debrief.json", rename_lock_repo)
   local rename_heading_at = rename_lock_text:find("Lockfiles changed (excluded from the diff", 1, true)
   contains(
-    rename_lock_text:sub(rename_heading_at),
+    rename_lock_text:sub(assert(rename_heading_at)),
     "notes.txt -> yarn.lock",
     "renaming onto a lockfile name counts as a lockfile"
   )
