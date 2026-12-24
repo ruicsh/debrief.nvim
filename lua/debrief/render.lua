@@ -274,8 +274,10 @@ function M.lines(t, width, missing_steps, missing_also, icon_for)
     }
     table.insert(lines, loc)
     local first = #lines
-    for _, text in ipairs(wrap(step.why, why_width)) do
-      table.insert(lines, "    " .. text)
+    if step.why:match("%S") then
+      for _, text in ipairs(wrap(step.why, why_width)) do
+        table.insert(lines, "    " .. text)
+      end
     end
     -- Annex rows under the why as dash list items aligned with it; each
     -- is a full location line with its own spans and status, inside this

@@ -19,7 +19,7 @@ local locate = require("debrief.locate")
 ---@field end_line? number last line of the changed block; nil for a single line
 ---@field kind? string step role as written ("deleted" for a removed file, "renamed" for a moved one), nil when absent
 ---@field old_file? string for a moved step, the path the file moved from (drives the HUD M/arrow even when `kind` names another role); nil otherwise
----@field why string one sentence on what changed here and why it exists
+---@field why string one sentence on what changed here and why it exists ("" when the agent omitted it)
 ---@field also DebriefAlso[] annex locations folded into this step (empty when absent); visited on request, never by step walks
 
 ---A tour: steps in the order the agent wants them read.
@@ -697,9 +697,17 @@ local function parse_step(raw, i, root)
   if type(file) ~= "string" or file == "" then
     return nil, at .. ": missing file"
   end
-  local why = pick(raw, { "why", "text", "explanation", "description", "summary", "title" })
-  if type(why) ~= "string" or why:gsub("%s+", "") == "" then
-    return nil, at .. ": missing why"
+  -- A missing or junk why must not reject the whole tour: one step
+  -- without one (copilot omitted it on step 14 of a 50-file round) left
+  -- every step undisplayed. First non-blank string wins, so a null or
+  -- blank `why` does not shadow a usable alias; none at all loads "".
+  local why = ""
+  for _, name in ipairs({ "why", "reason", "rationale", "text", "explanation", "description", "summary", "title" }) do
+    local value = raw[name]
+    if type(value) == "string" and value:gsub("%s+", "") ~= "" then
+      why = value
+      break
+    end
   end
   local step, err = location_of(raw, file, at, root)
   if err then

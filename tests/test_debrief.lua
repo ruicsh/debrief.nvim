@@ -832,6 +832,18 @@ local function main()
   eq(bad3, nil, "parse empty steps rejected")
   contains(bad_err3, "no steps", "parse empty steps says why")
 
+  -- parse: one step without a why loads with a blank why instead of
+  -- rejecting the whole tour; a junk why does not shadow a usable alias.
+  bad = assert(tour_mod.parse({ steps = { { file = "a.lua", line = 1 } } }, root, "/t.json"))
+  eq(assert(bad.steps[1]).why, "", "parse missing why loads with blank why")
+  bad = assert(
+    tour_mod.parse({ steps = { { file = "a.lua", line = 1, why = vim.NIL, reason = "Because." } } }, root, "/t.json")
+  )
+  eq(assert(bad.steps[1]).why, "Because.", "parse null why falls through to reason alias")
+  bad =
+    assert(tour_mod.parse({ steps = { { file = "a.lua", line = 1, why = 42, reason = "Because." } } }, root, "/t.json"))
+  eq(assert(bad.steps[1]).why, "Because.", "parse junk why falls through to reason alias")
+
   -- hud lines: 1-row/1-col padding, location first, why wrapped and
   -- indented, ranges per step (offset by the top padding row).
   local lines, ranges, files = hud._lines(parsed, 40)
@@ -847,6 +859,11 @@ local function main()
   local second_range = assert(ranges[2])
   eq(first_range.first, 4, "hud first step starts after summary and separator")
   eq(second_range.first > first_range.last, true, "hud second step follows the first")
+  do
+    -- blank why: no indented blank row under the location line.
+    bad = assert(tour_mod.parse({ steps = { { file = "a.lua", line = 1 } } }, root, "/t.json"))
+    eq(#hud._lines(bad, 40), 3, "hud blank why renders no why row")
+  end
   -- filename spans: byte offsets into the location line, filename only.
   local first_file = assert(files[1])
   eq(
