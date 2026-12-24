@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.11.2](https://github.com/ruicsh/debrief.nvim/compare/v1.11.1...v1.11.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **debrief:** load tours whose steps omit why ([9109b7a](https://github.com/ruicsh/debrief.nvim/commit/9109b7a9e02e0461b21985b7a5f15066b4c6706f))
+
+
+### Performance Improvements
+
+* **debrief:** disable builtin MCPs for copilot runs ([335fae1](https://github.com/ruicsh/debrief.nvim/commit/335fae13c1adbf3c2e8e7153d93f818818b1745a))
+
 ## [1.11.1](https://github.com/ruicsh/debrief.nvim/compare/v1.11.0...v1.11.1) (2026-12-24)
 
 
