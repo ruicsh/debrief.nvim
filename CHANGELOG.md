@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.11.0](https://github.com/ruicsh/debrief.nvim/compare/v1.10.1...v1.11.0) (2026-12-24)
+
+
+### Features
+
+* **debrief:** timestamp debug lines with HH:MM:SS.mmm ([c2bcec7](https://github.com/ruicsh/debrief.nvim/commit/c2bcec7155095ad418ca08883c764a7d4423e3c3))
+
 ## [1.10.1](https://github.com/ruicsh/debrief.nvim/compare/v1.10.0...v1.10.1) (2026-12-24)
 
 
