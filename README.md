@@ -1,6 +1,6 @@
 # debrief.nvim
 
-An agent-written debrief of a coding round, shown in a floating HUD: ordered `file:line` waypoints (entry point → core logic → supporting → tests), each with a one-sentence `why`. Walk them with `]t` / `[t`; each step's lines stay highlighted in the code.
+Agent-written walkthrough of a diff in a floating HUD: ordered steps, one per logical change (entry point → core logic → supporting), each anchored to its code with a one-sentence `why`. Supporting files (tests, types, docs, config) ride along as `also` annex stops. Walk steps with `]t` / `[t` and annex stops with `]f` / `[f`; each step's lines stay highlighted in the code.
 
 ![Requesting and walking a debrief of the retries round (keys shown on screen): the HUD waits for the agent, then opens on the entry point, steps through the endpoints and the retry loop, cycles the annexed retry tests with `]f`, drops into the highlighted code, and wraps from the last step back to the first](assets/demo.gif)
 

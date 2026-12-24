@@ -1,11 +1,13 @@
-*debrief.txt* Guided walkthroughs of a coding agent's round
+*debrief.txt* Guided walkthroughs of an agent's diff
 
 INTRODUCTION                                    *debrief*
 
-debrief.nvim shows an agent-written debrief of its changes in a floating
-HUD: ordered `file:line` waypoints (entry point -> core logic ->
-supporting -> tests), each with a one-sentence `why`. Walk them with
-`]t` / `[t`; each step's lines stay highlighted in the code. No
+debrief.nvim shows an agent-written walkthrough of a diff in a
+floating HUD: ordered steps, one per logical change (entry point
+-> core logic -> supporting), each anchored to its code with a
+one-sentence `why`. Supporting files ride along as `also` annex
+stops. Walk steps with `]t` / `[t` and annex stops with `]f` / `[f`;
+each step's lines stay highlighted in the code. No
 global keymaps are installed; map e.g. `]t` / `[t` to `:Debrief
 next` / `prev` yourself (see |debrief-install|). The HUD buffer gets
 its own keys (see |debrief-keys|).
