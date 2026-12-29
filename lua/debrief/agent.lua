@@ -466,29 +466,31 @@ local function subst_read_root(part, read_root)
 end
 
 ---@param tour_path string
----@return string|nil
+---@return string|nil backup_path
+---@return string|nil err
 local function backup_tour(tour_path)
   local backup_path = tour_path .. ".debrief-backup"
   if vim.fn.filereadable(tour_path) ~= 1 then
     vim.fn.delete(backup_path)
-    return nil
+    return nil, nil
   end
   vim.fn.delete(backup_path)
   if vim.fn.rename(tour_path, backup_path) ~= 0 then
-    return nil
+    return nil, "could not preserve the existing debrief at " .. tour_path
   end
-  return backup_path
+  return backup_path, nil
 end
 
 ---@param tour_path string
----@return string|nil
+---@return string|nil backup_path
+---@return string|nil err
 local function copy_tour(tour_path)
   if vim.fn.filereadable(tour_path) ~= 1 then
-    return nil
+    return nil, nil
   end
   local handle = io.open(tour_path, "rb")
   if not handle then
-    return nil
+    return nil, "could not read the existing debrief at " .. tour_path
   end
   local content = handle:read("*a")
   handle:close()
@@ -496,11 +498,11 @@ local function copy_tour(tour_path)
   vim.fn.delete(backup_path)
   local output = io.open(backup_path, "wb")
   if not output then
-    return nil
+    return nil, "could not preserve the existing debrief at " .. tour_path
   end
   output:write(content or "")
   output:close()
-  return backup_path
+  return backup_path, nil
 end
 
 ---@param tour_path string
@@ -518,6 +520,14 @@ end
 ---@param tour_path string
 function M.clear_tour_backup(tour_path)
   vim.fn.delete(tour_path .. ".debrief-backup")
+end
+
+---@param tour_path string
+---@param backup_path string|nil
+local function restore_backup(tour_path, backup_path)
+  if backup_path then
+    M.restore_tour_backup(tour_path)
+  end
 end
 
 ---Run one headless agent session for `text` in `cwd` and report through
@@ -626,16 +636,21 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
   -- lets create-only writers create the new tour while failures can restore
   -- the previous file.
   local backup_path
+  local backup_err
   if tour_path then
-    backup_path = backup_tour(tour_path)
+    backup_path, backup_err = backup_tour(tour_path)
+  end
+  if backup_err then
+    finish(false, backup_err)
+    return
   end
   local settled_finish = finish
-  if tour_path and backup_path then
+  if tour_path then
     settled_finish = function(ok, err, completed)
       if not ok then
-        M.restore_tour_backup(tour_path)
+        restore_backup(tour_path, backup_path)
       elseif vim.fn.filereadable(tour_path) ~= 1 then
-        M.restore_tour_backup(tour_path)
+        restore_backup(tour_path, backup_path)
         finish(false, "agent finished but wrote no debrief at " .. tour_path)
         return
       end
@@ -742,7 +757,14 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
     pcall(vim.fn.chanclose, job, "stdin")
     if not ok_send then
       debug_log("agent " .. name .. ": failed to send the prompt on stdin")
+      active_agent = nil
+      if state.timer then
+        state.timer:stop()
+        state.timer:close()
+        state.timer = nil
+      end
       settled_finish(false, "failed to send the prompt to " .. name)
+      pcall(vim.fn.jobstop, job)
     end
   else
     -- A job's stdin is an open pipe by default; close it so a CLI that
@@ -802,7 +824,12 @@ function M.deliver(text, done, cwd, tour_path)
     local backup_path
     local baseline
     if tour_path then
-      backup_path = copy_tour(tour_path)
+      local copy_err
+      backup_path, copy_err = copy_tour(tour_path)
+      if copy_err then
+        finish(false, copy_err)
+        return
+      end
       local handle = io.open(tour_path, "rb")
       if handle then
         baseline = handle:read("*a")
@@ -810,10 +837,10 @@ function M.deliver(text, done, cwd, tour_path)
       end
     end
     local sink_finish = finish
-    if tour_path and backup_path then
+    if tour_path then
       sink_finish = function(ok, err, completed)
         if ok == false then
-          M.restore_tour_backup(tour_path)
+          restore_backup(tour_path, backup_path)
         elseif completed then
           local handle = io.open(tour_path, "rb")
           local content
@@ -822,7 +849,7 @@ function M.deliver(text, done, cwd, tour_path)
             handle:close()
           end
           if content == nil or content == baseline then
-            M.restore_tour_backup(tour_path)
+            restore_backup(tour_path, backup_path)
             finish(false, "sink finished but wrote no debrief at " .. tour_path)
             return
           end

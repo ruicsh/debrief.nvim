@@ -1810,6 +1810,51 @@ local function main()
     eq(tail_delivered, false, "stderr agent exit reported as failure")
     contains(tail_err or "", "boom details", "agent failure carries the stderr tail")
 
+    -- deliver: exit 0 is not delivery if the agent wrote no tour, even
+    -- when no previous tour was present to trigger the backup wrapper.
+    local missing_tour = fakebin .. "/missing-tour.json"
+    fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\nexit 0")
+    agent_mod.setup({ agent = "opencode" })
+    local missing_delivered, missing_err
+    agent_mod.deliver("x", function(sent_ok, sent_err)
+      missing_delivered, missing_err = sent_ok, sent_err
+    end, fakebin, missing_tour)
+    eq(
+      vim.wait(3000, function()
+        return missing_delivered ~= nil
+      end, 50),
+      true,
+      "missing-tour delivery reports back"
+    )
+    eq(missing_delivered, false, "successful exit without a tour is reported as failure")
+    contains(missing_err or "", "wrote no debrief", "missing-tour failure names the missing output")
+
+    -- deliver: a tour that cannot be preserved aside fails before the
+    -- agent starts, naming the existing debrief it could not preserve.
+    do
+      local preserved_tour = fakebin .. "/preserved-tour.json"
+      local preserved_backup = preserved_tour .. ".debrief-backup"
+      vim.fn.writefile({ "previous" }, preserved_tour)
+      vim.fn.mkdir(preserved_backup, "p")
+      vim.fn.writefile({ "blocker" }, preserved_backup .. "/blocker.txt")
+      local preserved_marker = fakebin .. "/preserved_started.txt"
+      fake_agent("opencode", "#!/bin/sh\ncat >/dev/null\ntouch " .. preserved_marker .. "\nexit 0")
+      agent_mod.setup({ agent = "opencode" })
+      local preserved_delivered, preserved_err
+      agent_mod.deliver("x", function(sent_ok, sent_err)
+        preserved_delivered, preserved_err = sent_ok, sent_err
+      end, fakebin, preserved_tour)
+      eq(preserved_delivered, false, "unpreservable tour reported as failure")
+      contains(
+        preserved_err or "",
+        "could not preserve the existing debrief at " .. preserved_tour,
+        "unpreservable tour failure names the existing debrief"
+      )
+      eq(vim.fn.filereadable(preserved_marker), 0, "agent does not start when the tour cannot be preserved")
+      vim.fn.delete(preserved_backup, "rf")
+      vim.fn.delete(preserved_tour)
+    end
+
     -- deliver: an agent outliving its timeout is timed out and killed,
     -- not left running to finish (and touch its marker) in the background.
     local slow_marker = fakebin .. "/slow_done.txt"
@@ -1900,27 +1945,52 @@ local function main()
     end
 
     -- deliver/request: a successful run is silent, reports completion (the
-    -- tour file exists by then), and still hands off to watch.
-    fake_agent("opencode", "#!/bin/sh\ncat > " .. fake_seen .. "\nprintf 'agent output\\n'\nexit 0")
+    -- tour file exists by then), and still hands off to watch. The tour
+    -- lives in fakebin, never the configured repo-root path, so a failed
+    -- check cannot overwrite or delete a real tour.
+    local request_tour = fakebin .. "/.debrief.json"
+    tour_mod.setup(request_tour)
+    local request_path, request_root = prompt_mod.context()
+    fake_agent(
+      "opencode",
+      "#!/bin/sh\ncat > "
+        .. fake_seen
+        .. "\nprintf 'tour\\n' > \""
+        .. request_path
+        .. "\"\nprintf 'agent output\\n'\nexit 0"
+    )
     local notified = {}
     local prev_notify = vim.notify
-    vim.notify = function(msg)
-      table.insert(notified, msg)
-    end
     local requested_path, requested_completed
-    local request_path, request_root = prompt_mod.context()
-    prompt_mod.request(request_path, request_root, function(path, _, completed)
-      requested_path, requested_completed = path, completed
+    local request_ok, request_err = pcall(function()
+      vim.notify = function(msg)
+        table.insert(notified, msg)
+      end
+      prompt_mod.request(request_path, request_root, function(path, _, completed)
+        requested_path, requested_completed = path, completed
+      end)
+      local requested_done = vim.wait(3000, function()
+        return requested_path ~= nil
+      end, 50)
+      vim.notify = prev_notify
+      eq(requested_done, true, "request reports back")
+      eq(#notified, 0, "successful request notifies nothing")
+      contains(requested_path or "", ".debrief.json", "successful request still hands off to watch")
+      eq(requested_completed, true, "direct agent request reports completion")
+      contains(
+        table.concat(vim.fn.readfile(fake_seen), "\n"),
+        ".debrief.json",
+        "agent received the tour prompt on stdin"
+      )
     end)
-    local requested_done = vim.wait(3000, function()
-      return requested_path ~= nil
-    end, 50)
     vim.notify = prev_notify
-    eq(requested_done, true, "request reports back")
-    eq(#notified, 0, "successful request notifies nothing")
-    contains(requested_path or "", ".debrief.json", "successful request still hands off to watch")
-    eq(requested_completed, true, "direct agent request reports completion")
-    contains(table.concat(vim.fn.readfile(fake_seen), "\n"), ".debrief.json", "agent received the tour prompt on stdin")
+    vim.fn.delete(request_path)
+    vim.fn.delete(request_path .. ".debrief-backup")
+    tour_mod.setup(".debrief.json")
+    fake_agent("opencode", "#!/bin/sh\ncat > " .. fake_seen .. "\nprintf 'agent output\\n'\nexit 0")
+    if not request_ok then
+      error(request_err, 0)
+    end
 
     -- deliver: stdin adapters (opencode) get the prompt on stdin in the cwd.
     local stdin_delivered, stdin_completed
@@ -2084,6 +2154,57 @@ local function main()
   agent_mod.setup({})
   prompt_mod.setup({})
   eq(sink_completed, true, "sink completion reaches the deliver callback")
+
+  -- deliver: a completed sink that wrote no tour is a failure, even
+  -- when no stale tour exists for the backup wrapper to preserve.
+  do
+    local missing_sink_tour = fakebin .. "/missing-sink-tour.json"
+    agent_mod.setup({
+      sink = function(_, done)
+        done(true, nil, true)
+      end,
+    })
+    local missing_sink_delivered, missing_sink_err
+    agent_mod.deliver("x", function(sent_ok, sent_err)
+      missing_sink_delivered, missing_sink_err = sent_ok, sent_err
+    end, fakebin, missing_sink_tour)
+    agent_mod.setup({})
+    prompt_mod.setup({})
+    eq(missing_sink_delivered, false, "completed sink without a tour is reported as failure")
+    contains(missing_sink_err or "", "wrote no debrief", "missing sink tour failure names the missing output")
+  end
+
+  -- deliver: a tour that cannot be copied aside fails before the sink
+  -- runs, naming the existing debrief it could not preserve.
+  do
+    local preserved_sink_tour = fakebin .. "/preserved-sink-tour.json"
+    local preserved_sink_backup = preserved_sink_tour .. ".debrief-backup"
+    vim.fn.writefile({ "previous" }, preserved_sink_tour)
+    vim.fn.mkdir(preserved_sink_backup, "p")
+    vim.fn.writefile({ "blocker" }, preserved_sink_backup .. "/blocker.txt")
+    local sink_ran = false
+    agent_mod.setup({
+      sink = function(_, done)
+        sink_ran = true
+        done(true, nil, true)
+      end,
+    })
+    local preserved_sink_delivered, preserved_sink_err
+    agent_mod.deliver("x", function(sent_ok, sent_err)
+      preserved_sink_delivered, preserved_sink_err = sent_ok, sent_err
+    end, fakebin, preserved_sink_tour)
+    agent_mod.setup({})
+    prompt_mod.setup({})
+    eq(preserved_sink_delivered, false, "unpreservable sink tour reported as failure")
+    contains(
+      preserved_sink_err or "",
+      "could not preserve the existing debrief at " .. preserved_sink_tour,
+      "unpreservable sink tour failure names the existing debrief"
+    )
+    eq(sink_ran, false, "sink does not run when the tour cannot be preserved")
+    vim.fn.delete(preserved_sink_backup, "rf")
+    vim.fn.delete(preserved_sink_tour)
+  end
 
   -- deliver: a sink signalling plain done() (no ok argument) after writing
   -- the tour is a success and must not restore over the tour it wrote.
