@@ -1,0 +1,347 @@
+-- HUD status suite: user commands, stale/missing/deleted/renamed step
+-- states, annex cycling, painted devicons. Ends the walk scenario.
+local hud = require("debrief.hud")
+local tour_mod = require("debrief.tour")
+
+return function(H, ctx)
+  local eq, contains = H.eq, H.contains
+  local ar, dir = ctx.ar, ctx.dir
+  -- the user command itself: `load` takes its path argument, bare opens.
+  vim.cmd("Debrief load " .. dir .. "/.debrief.json")
+  eq(assert(ar.tour()).title, "Round two", "user command load takes a path argument")
+  vim.cmd("Debrief")
+  eq(ar.current(), 1, "bare command opens at the current step")
+  vim.cmd("Debrief close")
+  eq(ar.tour(), nil, "user command close forgets the tour")
+
+  -- load: a tour naming another branch, with one step file gone, warns by
+  -- name at load and says so in the HUD title and step list.
+  local stale_dir = vim.fn.tempname()
+  vim.fn.mkdir(stale_dir, "p")
+  vim.fn.writefile({ "one", "two" }, stale_dir .. "/a.ts")
+  vim.fn.system({ "git", "init", "-q", "-b", "main", stale_dir })
+  eq(vim.v.shell_error, 0, "stale fixture git init succeeds")
+  vim.fn.writefile({
+    vim.fn.json_encode({
+      title = "Stale tour",
+      branch = "other-branch",
+      repo = stale_dir,
+      steps = {
+        { file = "a.ts", line = 1, why = "Still here." },
+        { file = "gone.ts", line = 1, why = "Deleted since." },
+      },
+    }),
+  }, stale_dir .. "/stale.json")
+  local stale_warnings = {}
+  local stale_orig_notify = vim.notify
+  vim.notify = function(msg)
+    table.insert(stale_warnings, msg)
+  end
+  local stale_loaded = ar.load(stale_dir .. "/stale.json")
+  vim.notify = stale_orig_notify
+  eq(stale_loaded, true, "stale tour still loads")
+  local stale_text = table.concat(stale_warnings, "\n")
+  contains(stale_text, "stale", "load warns that the tour is stale")
+  contains(stale_text, "missing", "load warns about the missing step file")
+  local stale_title, stale_hud_lines = "", {}
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(win).relative ~= "" then
+      stale_hud_lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+      local chunk = assert(vim.api.nvim_win_get_config(win).title[1])
+      stale_title = tostring(chunk[1])
+    end
+  end
+  contains(stale_title, "stale", "HUD title badges a stale tour")
+  contains(stale_title, "missing", "HUD title badges missing step files")
+  local stale_marked = false
+  for _, line in ipairs(stale_hud_lines) do
+    if line:find("2. ! gone.ts:1", 1, true) then
+      stale_marked = line:find("! gone.ts", 1, true) ~= nil
+    end
+  end
+  eq(stale_marked, true, "HUD marks the missing step file")
+  local stale_status = hud.set_tour(assert(ar.tour()))
+  contains(stale_status.stale or "", "branch changed", "set_tour reports the stale reason")
+  eq(stale_status.missing_count, 1, "set_tour reports the missing count")
+  eq(stale_status.missing[2], true, "set_tour reports the missing step index")
+  eq(hud.goto_index(2), false, "goto a missing step fails")
+  hud.goto_index(1)
+  local gone_dimmed = false
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(win).relative ~= "" then
+      local stale_hud_buf = vim.api.nvim_win_get_buf(win)
+      for _, mark in
+        ipairs(
+          vim.api.nvim_buf_get_extmarks(
+            stale_hud_buf,
+            vim.api.nvim_get_namespaces()["debrief.hud"],
+            0,
+            -1,
+            { details = true }
+          )
+        )
+      do
+        if mark[4].hl_group == "DebriefVisited" then
+          gone_dimmed = true
+        end
+      end
+    end
+  end
+  eq(gone_dimmed, false, "a step that never opened is not marked visited")
+
+  -- stale refresh: switching the repo to the tour's branch clears the
+  -- badge without reloading the tour file (the BufEnter/FocusGained path).
+  local stale_before = hud.refresh_status()
+  contains(stale_before.stale or "", "branch changed", "refresh_status reports the live stale reason")
+  vim.fn.system({ "git", "-C", stale_dir, "symbolic-ref", "HEAD", "refs/heads/other-branch" })
+  eq(vim.v.shell_error, 0, "stale fixture branch switch succeeds")
+  local stale_after = hud.refresh_status()
+  eq(stale_after.stale, nil, "refresh_status clears stale after the branch matches")
+  eq(stale_after.missing_count, 1, "refresh_status still reports the missing file")
+
+  -- deleted steps: set/goto succeed without opening the gone file.
+  local del_tour = assert(tour_mod.parse({
+    title = "Del",
+    steps = {
+      { file = "gone.ts", line = 1, why = "Removed file.", kind = "deleted" },
+      { file = "a.ts", line = 1, why = "Still here." },
+    },
+  }, stale_dir, stale_dir .. "/del.json"))
+  local del_status = hud.set_tour(del_tour)
+  eq(del_status.missing_count, 0, "set_tour never reports a deleted step missing")
+  eq(hud.goto_index(1), true, "goto a deleted step succeeds")
+  eq(hud.goto_index(2), true, "goto past a deleted step lands on the live file")
+
+  -- renamed steps: the new path exists, so never missing; goto lands there.
+  do
+    local ren_tour = assert(tour_mod.parse({
+      title = "Ren",
+      steps = {
+        { file = "a.ts", old_file = "gone.ts", line = 1, why = "Moved here.", kind = "renamed" },
+      },
+    }, stale_dir, stale_dir .. "/ren.json"))
+    local ren_status = hud.set_tour(ren_tour)
+    eq(ren_status.missing_count, 0, "set_tour never reports a renamed step with a live new path missing")
+    eq(hud.goto_index(1), true, "goto a renamed step succeeds")
+    eq(vim.fn.expand("%:t"), "a.ts", "goto a renamed step lands on the new path")
+    local status_marked = false
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local ren_hud_buf = vim.api.nvim_win_get_buf(win)
+        for _, mark in
+          ipairs(
+            vim.api.nvim_buf_get_extmarks(
+              ren_hud_buf,
+              vim.api.nvim_get_namespaces()["debrief.hud"],
+              0,
+              -1,
+              { details = true }
+            )
+          )
+        do
+          if mark[4].hl_group == "DebriefStatus" then
+            local loc_line = assert(vim.api.nvim_buf_get_lines(ren_hud_buf, mark[2], mark[2] + 1, false)[1])
+            status_marked = loc_line:sub(mark[3] + 1, mark[4].end_col) == "M"
+          end
+        end
+      end
+    end
+    eq(status_marked, true, "HUD paints the M status with DebriefStatus")
+    local status_tour = assert(tour_mod.parse({
+      title = "St",
+      steps = {
+        { file = "gone.ts", line = 1, why = "Del.", kind = "deleted" },
+        { file = "miss.ts", line = 1, why = "Miss." },
+      },
+    }, stale_dir, stale_dir .. "/status.json"))
+    hud.set_tour(status_tour)
+    hud.goto_index(1)
+    local painted_icons = {}
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local status_hud_buf = vim.api.nvim_win_get_buf(win)
+        for _, mark in
+          ipairs(
+            vim.api.nvim_buf_get_extmarks(
+              status_hud_buf,
+              vim.api.nvim_get_namespaces()["debrief.hud"],
+              0,
+              -1,
+              { details = true }
+            )
+          )
+        do
+          if mark[4].hl_group then
+            local loc_line = assert(vim.api.nvim_buf_get_lines(status_hud_buf, mark[2], mark[2] + 1, false)[1])
+            painted_icons[loc_line:sub(mark[3] + 1, mark[4].end_col)] = mark[4].hl_group
+          end
+        end
+      end
+    end
+    eq(painted_icons.D, "DebriefStatus", "HUD paints the D status with DebriefStatus")
+    eq(painted_icons["!"], "DebriefStatus", "HUD paints the ! status with DebriefStatus")
+  end
+
+  -- also annex: step walks stay on main files; the also cycle wraps
+  -- inside the step, skipping missing entries, and never advances it.
+  do
+    vim.fn.writefile({ "x", "y" }, stale_dir .. "/b.ts")
+    vim.fn.writefile({ "x", "y", "z" }, stale_dir .. "/c.ts")
+    local annex = assert(tour_mod.parse({
+      title = "Annex",
+      steps = {
+        {
+          file = "a.ts",
+          line = 1,
+          why = "Main step.",
+          also = {
+            { file = "b.ts", line = 2 },
+            { file = "gone.ts", line = 1 },
+            { file = "c.ts", line = 3 },
+          },
+        },
+        { file = "a.ts", line = 2, why = "Second step." },
+      },
+    }, stale_dir, stale_dir .. "/annex.json"))
+    hud.set_tour(annex)
+    hud.open({ focus = false })
+    eq(hud.goto_index(1), true, "goto an annex step lands on its main file")
+    eq(vim.fn.expand("%:t"), "a.ts", "annex step main file")
+    local annex_title = ""
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local title = vim.api.nvim_win_get_config(win).title
+        if title and title[1] then
+          annex_title = assert(title[1])[1]
+        end
+      end
+    end
+    contains(annex_title, "(1/2 · 1/4)", "hud title shows step and location counts")
+    local annex_dimmed = false
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local annex_hud_buf = vim.api.nvim_win_get_buf(win)
+        for _, mark in
+          ipairs(
+            vim.api.nvim_buf_get_extmarks(
+              annex_hud_buf,
+              vim.api.nvim_get_namespaces()["debrief.hud"],
+              0,
+              -1,
+              { details = true }
+            )
+          )
+        do
+          if mark[4].hl_group == "DebriefAlsoFile" then
+            local marked_line = assert(vim.api.nvim_buf_get_lines(annex_hud_buf, mark[2], mark[2] + 1, false)[1])
+            local span = marked_line:sub(mark[3] + 1, mark[4].end_col)
+            if span == "b.ts" or span == "c.ts" then
+              annex_dimmed = true
+            end
+          end
+        end
+      end
+    end
+    eq(annex_dimmed, true, "HUD paints annex filenames with DebriefAlsoFile")
+    eq(hud.also_next(), true, "also-next leaves the main file")
+    eq(vim.fn.expand("%:t"), "b.ts", "also-next lands on the first annex file")
+    eq(vim.api.nvim_win_get_cursor(0)[1], 2, "also-next lands on the annex line")
+    eq(hud.also_next(), true, "also-next skips the missing annex entry")
+    eq(vim.fn.expand("%:t"), "c.ts", "also-next lands past the missing entry")
+    eq(vim.api.nvim_win_get_cursor(0)[1], 3, "also-next lands on the last annex line")
+    eq(hud.also_next(), true, "also-next wraps inside the step")
+    eq(vim.fn.expand("%:t"), "a.ts", "also-next wraps back to the main file")
+    eq(hud.also_prev(), true, "also-prev wraps inside the step")
+    eq(vim.fn.expand("%:t"), "c.ts", "also-prev wraps to the last live annex entry")
+    eq(hud.also_next(2), true, "also-next count cycles locations")
+    eq(vim.fn.expand("%:t"), "b.ts", "also-next 2 from the last entry lands on the first annex")
+    eq(ar.current(), 1, "also cycle never advances the step")
+    ar._command({ "also-next" })
+    eq(vim.fn.expand("%:t"), "c.ts", ":Debrief also-next cycles the annex")
+    ar._command({ "also-prev" })
+    eq(vim.fn.expand("%:t"), "b.ts", ":Debrief also-prev cycles back")
+    hud.hide()
+    eq(ar.toggle(), true, "toggle reopens the hidden HUD")
+    vim.cmd("wincmd p")
+    eq(vim.fn.expand("%:t"), "b.ts", "reopen resumes the annex location, not the main file")
+    eq(vim.api.nvim_win_get_cursor(0)[1], 2, "reopen resumes the annex line")
+    eq(hud.also_next(1000000), true, "also-next huge count jumps directly")
+    eq(vim.fn.expand("%:t"), "c.ts", "also-next huge count lands by modulo")
+    eq(hud.next(), true, "next leaves the annex step")
+    eq(vim.api.nvim_win_get_cursor(0)[1], 2, "next lands on the second step main line")
+    eq(hud.also_next(), false, "also-next on a step without also is a no-op")
+    eq(vim.api.nvim_win_get_cursor(0)[1], 2, "no-op also-next stays on the step")
+  end
+  -- devicons: off by default; hud.devicons=true paints a stubbed
+  -- nvim-web-devicons' glyphs in its own DevIcon* groups on main and
+  -- annex rows, and hud.devicons=false drops them again.
+  do
+    package.loaded["nvim-web-devicons"] = {
+      get_icon = function(name)
+        if name:match("%.ts$") then
+          return "T", "DevIconTs"
+        end
+        return "F", "DevIconFile"
+      end,
+    }
+    require("debrief").setup({})
+    local iconed = assert(tour_mod.parse({
+      title = "Icons",
+      steps = {
+        { file = "a.ts", line = 1, why = "Iconed.", also = { { file = "b.ts", line = 1 } } },
+      },
+    }, stale_dir, stale_dir .. "/icons.json"))
+    hud.set_tour(iconed)
+    hud.open({ focus = false })
+    local painted_icon_groups = {}
+    local function hud_lines_now()
+      local collected = {}
+      for _, win in ipairs(vim.api.nvim_list_wins()) do
+        if vim.api.nvim_win_get_config(win).relative ~= "" then
+          collected = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+        end
+      end
+      return collected
+    end
+    eq(
+      vim.tbl_contains(hud_lines_now(), " 1. a.ts:1"),
+      true,
+      "hud.devicons defaults to false: no file icon on main row"
+    )
+    require("debrief").setup({ hud = { devicons = true } })
+    hud.goto_index(1)
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local icon_buf = vim.api.nvim_win_get_buf(win)
+        for _, mark in
+          ipairs(
+            vim.api.nvim_buf_get_extmarks(
+              icon_buf,
+              vim.api.nvim_get_namespaces()["debrief.hud"],
+              0,
+              -1,
+              { details = true }
+            )
+          )
+        do
+          if mark[4].hl_group and mark[4].hl_group:sub(1, 7) == "DevIcon" then
+            local icon_line = assert(vim.api.nvim_buf_get_lines(icon_buf, mark[2], mark[2] + 1, false)[1])
+            painted_icon_groups[icon_line:sub(mark[3] + 1, mark[4].end_col)] = mark[4].hl_group
+          end
+        end
+      end
+    end
+    eq(painted_icon_groups.T, "DevIconTs", "HUD paints file icons with the devicon group")
+    eq(vim.tbl_contains(hud_lines_now(), " 1. T a.ts:1"), true, "HUD main location line carries the file icon")
+    eq(vim.tbl_contains(hud_lines_now(), "    - T b.ts:1"), true, "HUD annex location line carries the file icon")
+    require("debrief").setup({ hud = { devicons = false } })
+    hud.goto_index(1)
+    eq(vim.tbl_contains(hud_lines_now(), " 1. a.ts:1"), true, "hud.devicons=false drops the file icons on repaint")
+    require("debrief").setup({})
+    package.loaded["nvim-web-devicons"] = nil
+    hud.hide()
+  end
+
+  ar._command({ "close" })
+  vim.fn.delete(stale_dir, "rf")
+end
