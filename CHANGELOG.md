@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.12.1](https://github.com/ruicsh/debrief.nvim/compare/v1.12.0...v1.12.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **debrief:** report agents and sinks that write no tour as failures ([2e9f9b9](https://github.com/ruicsh/debrief.nvim/commit/2e9f9b9f102b75d7b27034f997258ca39806b9d3))
+
 ## [1.12.0](https://github.com/ruicsh/debrief.nvim/compare/v1.11.2...v1.12.0) (2026-12-24)
 
 
