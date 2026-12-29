@@ -11,7 +11,7 @@ return function(H)
   contains(text, "entry point first", "prompt demands logical order")
   contains(text, "One waypoint per logical change", "prompt asks for logical-change steps, not per-file steps")
   contains(text, "Do not read whole changed files", "prompt limits reads to hunk context")
-  contains(text, "read an untracked file only as far as needed to quote its anchors", "prompt limits untracked reads")
+  contains(text, "read one only past the truncation point", "prompt limits untracked reads to past the bake")
   contains(text, "15 steps or fewer", "prompt gives a soft step target")
   contains(text, "Fold mechanical companions", "prompt folds tests/docs/config into supporting steps")
   contains(text, '"also"', "prompt schema carries also annex entries")
@@ -237,6 +237,238 @@ return function(H)
     contains(huge_text, "diff too large to bake", "oversized diff prompt names the skipped bake")
     eq(huge_text:find("+10000:", 1, true), nil, "oversized diff prompt bakes no numbered lines")
     vim.fn.delete(huge_repo, "rf")
+  end
+
+  -- Numbered-diff budget: shared evenly across files, so a large first
+  -- file cannot spend the whole cap and starve later files of anchor
+  -- context. Both files below bake 801 lines against a 1000-line cap:
+  -- first-come order would cut z.lua at line 198 and keep a.lua line 600.
+  do
+    local fair_repo = vim.fn.tempname()
+    vim.fn.mkdir(fair_repo, "p")
+    run_git({ "git", "init", "-q", "-b", "main", fair_repo })
+    for _, prefix in ipairs({ "a", "z" }) do
+      vim.fn.writefile({ "local " .. prefix .. "1 = 1" }, fair_repo .. "/" .. prefix .. ".lua")
+    end
+    run_git({ "git", "-C", fair_repo, "add", "." })
+    run_git({
+      "git",
+      "-C",
+      fair_repo,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    })
+    for _, prefix in ipairs({ "a", "z" }) do
+      local lines = { "local " .. prefix .. "1 = 1" }
+      for i = 2, 800 do
+        lines[i] = "local " .. prefix .. i .. " = " .. i
+      end
+      vim.fn.writefile(lines, fair_repo .. "/" .. prefix .. ".lua")
+    end
+
+    local fair_text = prompt_mod.build(fair_repo .. "/.debrief.json", fair_repo)
+
+    contains(fair_text, "+400:local z400 = 400", "numbered-diff budget keeps later-file lines")
+    eq(
+      fair_text:find("+600:local a600 = 600", 1, true),
+      nil,
+      "numbered-diff budget truncates the first file at its share"
+    )
+    contains(fair_text, "... diff truncated; inspect the rest yourself", "shared budget still names the overflow")
+    vim.fn.delete(fair_repo, "rf")
+  end
+
+  -- Numbered-diff budget: request.diff_lines overrides the 1000 default
+  -- for the prompt build; clearing setup restores the default. Both
+  -- files below bake 201 lines, so a 300-line override shares 150 each.
+  do
+    local budget_repo = vim.fn.tempname()
+    vim.fn.mkdir(budget_repo, "p")
+    run_git({ "git", "init", "-q", "-b", "main", budget_repo })
+    for _, prefix in ipairs({ "a", "z" }) do
+      vim.fn.writefile({ "local " .. prefix .. "1 = 1" }, budget_repo .. "/" .. prefix .. ".lua")
+    end
+    run_git({ "git", "-C", budget_repo, "add", "." })
+    run_git({
+      "git",
+      "-C",
+      budget_repo,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    })
+    for _, prefix in ipairs({ "a", "z" }) do
+      local lines = { "local " .. prefix .. "1 = 1" }
+      for i = 2, 200 do
+        lines[i] = "local " .. prefix .. i .. " = " .. i
+      end
+      vim.fn.writefile(lines, budget_repo .. "/" .. prefix .. ".lua")
+    end
+    prompt_mod.setup({ diff_lines = 300 })
+    local capped_text = prompt_mod.build(budget_repo .. "/.debrief.json", budget_repo)
+    prompt_mod.setup({})
+    local default_text = prompt_mod.build(budget_repo .. "/.debrief.json", budget_repo)
+
+    contains(capped_text, "+120:local z120 = 120", "diff_lines override keeps later-file lines at its share")
+    eq(
+      capped_text:find("+180:local a180 = 180", 1, true),
+      nil,
+      "diff_lines override truncates the first file at its share"
+    )
+    contains(default_text, "+180:local a180 = 180", "cleared diff_lines restores the 1000 default")
+    vim.fn.delete(budget_repo, "rf")
+  end
+
+  -- Untracked files: baked like tracked additions (git diff never shows
+  -- them), sharing the numbered-diff budget; ignored and lockfile
+  -- untracked files stay out.
+  do
+    local untracked_repo = vim.fn.tempname()
+    vim.fn.mkdir(untracked_repo, "p")
+    run_git({ "git", "init", "-q", "-b", "main", untracked_repo })
+    vim.fn.writefile({ "ignored.log" }, untracked_repo .. "/.gitignore")
+    vim.fn.writefile({ "local base = 1" }, untracked_repo .. "/base.lua")
+    run_git({ "git", "-C", untracked_repo, "add", "." })
+    run_git({
+      "git",
+      "-C",
+      untracked_repo,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    })
+    vim.fn.writefile({ "local fresh = 1", "local function made()", "end" }, untracked_repo .. "/new.lua")
+    vim.fn.writefile({ "ignored sentinel" }, untracked_repo .. "/ignored.log")
+    vim.fn.writefile({ "untracked lock sentinel" }, untracked_repo .. "/yarn.lock")
+
+    local untracked_text = prompt_mod.build(untracked_repo .. "/.debrief.json", untracked_repo)
+
+    contains(untracked_text, "+1:local fresh = 1", "untracked file is baked as additions")
+    contains(untracked_text, "+2:local function made()", "untracked block starts are baked for anchors")
+    eq(untracked_text:find("ignored sentinel", 1, true), nil, "ignored untracked file is not baked")
+    eq(untracked_text:find("untracked lock sentinel", 1, true), nil, "untracked lockfile is not baked")
+    vim.fn.delete(untracked_repo, "rf")
+  end
+
+  -- Untracked files in a based round bake in the uncommitted worktree
+  -- section; tracked and untracked sections share one fair budget.
+  do
+    local function commit_all(repo, message)
+      run_git({ "git", "-C", repo, "add", "." })
+      run_git({
+        "git",
+        "-C",
+        repo,
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-q",
+        "-m",
+        message,
+      })
+    end
+
+    local based_ut_repo = vim.fn.tempname()
+    vim.fn.mkdir(based_ut_repo, "p")
+    run_git({ "git", "init", "-q", "-b", "main", based_ut_repo })
+    vim.fn.writefile({ "local base = 1" }, based_ut_repo .. "/base.lua")
+    commit_all(based_ut_repo, "initial")
+    run_git({ "git", "-C", based_ut_repo, "checkout", "-qb", "feature" })
+    vim.fn.writefile({ "local base = 1", "local extra = 2" }, based_ut_repo .. "/base.lua")
+    commit_all(based_ut_repo, "tracked change")
+    vim.fn.writefile({ "local fresh = 1" }, based_ut_repo .. "/new.lua")
+
+    local based_ut_text = prompt_mod.build(based_ut_repo .. "/.debrief.json", based_ut_repo, "main")
+
+    contains(based_ut_text, "Line-numbered uncommitted diff", "based prompt carries an uncommitted section")
+    contains(based_ut_text, "+1:local fresh = 1", "based prompt bakes untracked files in the worktree section")
+    vim.fn.delete(based_ut_repo, "rf")
+
+    local shared_repo = vim.fn.tempname()
+    vim.fn.mkdir(shared_repo, "p")
+    run_git({ "git", "init", "-q", "-b", "main", shared_repo })
+    vim.fn.writefile({ "local a1 = 1" }, shared_repo .. "/a.lua")
+    commit_all(shared_repo, "initial")
+    local tracked_lines = { "local a1 = 1" }
+    local untracked_lines = {}
+    for i = 1, 800 do
+      tracked_lines[i + 1] = "local a" .. (i + 1) .. " = " .. (i + 1)
+      untracked_lines[i] = "local u" .. i .. " = " .. i
+    end
+    vim.fn.writefile(tracked_lines, shared_repo .. "/a.lua")
+    vim.fn.writefile(untracked_lines, shared_repo .. "/u.lua")
+
+    local shared_text = prompt_mod.build(shared_repo .. "/.debrief.json", shared_repo)
+
+    contains(shared_text, "+400:local a400 = 400", "tracked file keeps its share beside untracked")
+    contains(shared_text, "+400:local u400 = 400", "untracked file keeps its share beside tracked")
+    eq(shared_text:find("+600:local a600 = 600", 1, true), nil, "tracked file truncates at the shared budget")
+    eq(shared_text:find("+600:local u600 = 600", 1, true), nil, "untracked file truncates at the shared budget")
+    contains(shared_text, "... diff truncated; inspect the rest yourself", "shared overflow names the truncation")
+    vim.fn.delete(shared_repo, "rf")
+  end
+
+  -- Untracked edges: symlinks (to a directory, and outside the repo) and
+  -- non-ASCII names must not break or escape the bake; regular files
+  -- beside them still bake.
+  do
+    local edge_repo = vim.fn.tempname()
+    vim.fn.mkdir(edge_repo, "p")
+    run_git({ "git", "init", "-q", "-b", "main", edge_repo })
+    vim.fn.writefile({ "local base = 1" }, edge_repo .. "/base.lua")
+    run_git({ "git", "-C", edge_repo, "add", "." })
+    run_git({
+      "git",
+      "-C",
+      edge_repo,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    })
+    vim.fn.mkdir(edge_repo .. "/realdir", "p")
+    vim.fn.writefile({ "linked dir sentinel" }, edge_repo .. "/realdir/inner.lua")
+    local outside = vim.fn.tempname()
+    vim.fn.writefile({ "outside sentinel" }, outside)
+    vim.fn.writefile({ "local regular = 1" }, edge_repo .. "/regular.lua")
+    vim.fn.writefile({ "local cafe = 1" }, edge_repo .. "/café.lua")
+    local link_dir_ok, link_dir_res = pcall(vim.fn.symlink, edge_repo .. "/realdir", edge_repo .. "/dirlink")
+    local link_file_ok, link_file_res = pcall(vim.fn.symlink, outside, edge_repo .. "/extlink.lua")
+
+    local edge_text = prompt_mod.build(edge_repo .. "/.debrief.json", edge_repo)
+
+    contains(edge_text, "+1:local regular = 1", "regular untracked file bakes beside edge cases")
+    contains(edge_text, "+1:local cafe = 1", "non-ASCII untracked filename bakes")
+    if link_dir_ok and link_dir_res == 0 then
+      eq(edge_text:find("linked dir sentinel", 1, true), nil, "symlinked dir content is not baked")
+    end
+    if link_file_ok and link_file_res == 0 then
+      eq(edge_text:find("outside sentinel", 1, true), nil, "symlink to an outside file is not baked")
+    end
+    vim.fn.delete(edge_repo, "rf")
+    vim.fn.delete(outside)
   end
 
   -- Lockfiles: out of the baked diff (they neither spend the numbered

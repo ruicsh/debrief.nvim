@@ -23,6 +23,21 @@ return function(H)
   eq(#warnings, 0, "numeric agent timeout accepted without warning")
   warnings = {}
   ---@diagnostic disable-next-line: param-type-mismatch
+  require("debrief").setup({ request = { diff_lines = "many" } })
+  contains(table.concat(warnings, "\n"), "request.diff_lines", "non-number diff_lines warns by name")
+  warnings = {}
+  ---@diagnostic disable-next-line: param-type-mismatch
+  require("debrief").setup({ request = { diff_lines = 0 } })
+  contains(table.concat(warnings, "\n"), "request.diff_lines", "zero diff_lines warns by name")
+  warnings = {}
+  ---@diagnostic disable-next-line: param-type-mismatch
+  require("debrief").setup({ request = { diff_lines = 2.5 } })
+  contains(table.concat(warnings, "\n"), "request.diff_lines", "fractional diff_lines warns by name")
+  warnings = {}
+  require("debrief").setup({ request = { diff_lines = 250 } })
+  eq(#warnings, 0, "numeric diff_lines accepted without warning")
+  warnings = {}
+  ---@diagnostic disable-next-line: param-type-mismatch
   require("debrief").setup({ agent = { tool = "opencode" }, sidekick = { tool = "claude" } })
   contains(table.concat(warnings, "\n"), "Unknown debrief option(s): sidekick", "sidekick option warns as unknown")
   eq(agent_mod.resolve_agent(), "opencode", "sidekick option does not override agent")

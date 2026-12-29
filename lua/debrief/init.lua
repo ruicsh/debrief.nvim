@@ -412,7 +412,7 @@ end
 
 ---Attach debrief to a walkthrough loop: the agent writes a JSON tour of
 ---its round, the HUD walks it in logical order.
----@param opts? { path?: string, silent?: boolean, debug?: boolean, hud?: DebriefHudOpts, agent?: { tool?: string, model?: string, timeout?: number }, request?: { sink?: DebriefRequestOpts["sink"], base?: string } }
+---@param opts? { path?: string, silent?: boolean, debug?: boolean, hud?: DebriefHudOpts, agent?: { tool?: string, model?: string, timeout?: number }, request?: { sink?: DebriefRequestOpts["sink"], base?: string, diff_lines?: number } }
 ---`path` is the tour file (absolute, or relative to the git root); unset, the
 ---tour lives in the per-(repository, branch) store under the data dir. `hud`
 ---places the floating HUD. `agent.tool` names the direct headless agent
@@ -421,7 +421,9 @@ end
 ---the agent is timed out and killed. `request.sink` replaces the direct
 ---agent with a function that receives the prompt. `request.base` names the
 ---ref a round is diffed against (an explicit `:Debrief request <base>` arg
----wins; the upstream is the default). `silent` mutes info and warnings;
+---wins; the upstream is the default). `request.diff_lines` bounds the
+---numbered-diff lines baked into each prompt section, fair-shared across
+---files (default 1000). `silent` mutes info and warnings;
 ---errors still show. `debug` echoes `HH:MM:SS.mmm`-timestamped diagnostic
 ---lines (loads, watches, requests, steps, agent spawn/exit/output) to
 ---`:messages`.
@@ -453,6 +455,7 @@ function M.setup(opts)
   })
   prompt_mod.setup({
     base = opts and opts.request and opts.request.base,
+    diff_lines = opts and opts.request and opts.request.diff_lines,
   })
 
   if initialized then

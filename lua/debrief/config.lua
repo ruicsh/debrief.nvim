@@ -85,7 +85,7 @@ function M.validate(opts)
   )
   collect_unknown(out.hud, { position = true, width = true, border = true, devicons = true }, "hud.", unknown)
   collect_unknown(out.agent, { tool = true, model = true, timeout = true }, "agent.", unknown)
-  collect_unknown(out.request, { sink = true, base = true }, "request.", unknown)
+  collect_unknown(out.request, { sink = true, base = true, diff_lines = true }, "request.", unknown)
   table.sort(unknown)
   if #unknown > 0 then
     notify("Unknown debrief option(s): " .. table.concat(unknown, ", "), vim.log.levels.WARN)
@@ -159,6 +159,19 @@ function M.validate(opts)
           vim.log.levels.WARN
         )
         out.request.base = nil
+      end
+      if
+        out.request.diff_lines ~= nil
+        and (type(out.request.diff_lines) ~= "number" or out.request.diff_lines <= 0 or out.request.diff_lines % 1 ~= 0)
+      then
+        notify(
+          string.format(
+            "debrief option request.diff_lines must be a positive integer, got %s",
+            tostring(out.request.diff_lines)
+          ),
+          vim.log.levels.WARN
+        )
+        out.request.diff_lines = nil
       end
     end
   end

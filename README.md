@@ -86,6 +86,7 @@ opts = {
   request = { -- custom delivery for :Debrief request; overrides agent when set
     sink = nil, -- fn(prompt, done): done()/done(true) = delivered, done(false, err), throwing, or returning false = failed; may be async; done(true, nil, true) = tour file already written (loads at once)
     base = nil, -- ref the round is diffed against (an explicit <base> arg wins, then this, then the upstream)
+    diff_lines = 1000, -- numbered-diff lines baked per prompt section, fair-shared across files
   },
 }
 ```

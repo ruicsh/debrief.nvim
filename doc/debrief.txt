@@ -142,6 +142,8 @@ OPTIONS                                       *debrief-options*
         base = nil,             -- ref the round is diffed against (an
                                 -- explicit <base> arg wins, then this, then
                                 -- the upstream)
+        diff_lines = 1000,      -- numbered-diff lines baked per prompt
+                                -- section, fair-shared across files
       },
     }
 
