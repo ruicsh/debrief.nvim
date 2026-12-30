@@ -399,7 +399,11 @@ local function untracked_section(abs_path, path, budget)
   local binary = false
   local lineno = 0
   local ok = pcall(function()
-    for line in handle:lines() do
+    while true do
+      local line = handle:read("l")
+      if not line then
+        break
+      end
       lineno = lineno + 1
       if line:find("%z") then
         binary = true
@@ -506,6 +510,7 @@ local function numbered_diff_lines(root, args, range_text, range_ref, include_un
     return {}
   end
   local sections = {}
+  ---@type string[]|nil
   local section
   local old_lineno, new_lineno
   for _, diff_line in ipairs(raw) do
