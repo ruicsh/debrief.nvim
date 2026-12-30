@@ -45,6 +45,49 @@ return function(H)
   contains(text, '"head": null', "prompt renders a missing head as null")
   contains(text, "parallel blocks", "prompt batches independent tool calls")
   contains(text, "don't re-run", "prompt skips git listings already baked in")
+  eq(
+    text:find("Cover every behavior-meaningful change. Fold mechanical companions", 1, true),
+    nil,
+    "prompt mega-bullet is split into atomic rules"
+  )
+  contains(text, "Name the folded group in that step's why", "prompt names the folded group in why")
+  contains(
+    text,
+    "Pure formatting and generated files get no entry unless they change behavior",
+    "prompt excludes pure formatting entries"
+  )
+  contains(
+    text,
+    "Mention a dependency bump in the summary only when its manifest",
+    "prompt gates dependency-bump mentions on the manifest"
+  )
+  contains(text, "No waypoints for unchanged code", "prompt forbids waypoints for unchanged code")
+  contains(
+    text,
+    "Deleted and renamed non-lockfile files always get their own step",
+    "prompt gives deleted and renamed files their own step"
+  )
+  contains(
+    text,
+    "Lockfiles get no entry and are excluded from the diff above, even when deleted or renamed",
+    "prompt gives lockfiles no entry"
+  )
+  contains(
+    text,
+    "Example steps (shape only; do not copy their paths, anchors, or lines)",
+    "prompt example is marked shape-only"
+  )
+  contains(text, '"file": "src/main.lua", "kind": "entry"', "prompt example shows an entry step")
+  contains(text, '"file": "tests/test_report.lua"', "prompt example folds the test into also")
+  contains(
+    text,
+    "Centralizes report assembly so all callers share one format",
+    "prompt example core why gives the reason, not a restatement"
+  )
+  contains(text, "its tests are folded in as also entries", "prompt example why names the folded group")
+  contains(text, "silently re-check the draft", "prompt asks for a silent pre-write self-check")
+  contains(text, "make no new reads or tool calls for the check", "prompt self-check makes no tool calls")
+  contains(text, "every step has a why", "prompt self-check confirms why on every step")
 
   -- prompt: an explicit base stamps the schema and names the diff range;
   -- an option-injection-shaped base drops to null and never reaches the text.
@@ -533,7 +576,7 @@ return function(H)
     )
     contains(
       lock_text,
-      "except lockfiles, which get none even when deleted or renamed",
+      "Lockfiles get no entry and are excluded from the diff above, even when deleted or renamed",
       "prompt exempts lockfiles from the deleted/renamed step rule"
     )
     contains(
