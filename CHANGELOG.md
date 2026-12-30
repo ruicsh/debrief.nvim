@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.1](https://github.com/ruicsh/debrief.nvim/compare/v1.13.0...v1.13.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **debrief:** pass EmmyLua checks in prompt diff baking ([0bd86a6](https://github.com/ruicsh/debrief.nvim/commit/0bd86a688ac5a9f0295b1f95d1ce32e5322a7da5))
+
 ## [1.13.0](https://github.com/ruicsh/debrief.nvim/compare/v1.12.1...v1.13.0) (2026-12-30)
 
 
