@@ -135,6 +135,13 @@ return function(H)
     eq(pair_step.line, 11, "multi-line anchor resolves to its first line")
     eq(pair_step.end_line, 13, "hinted block span shifts with the anchor")
     eq(pair_step.anchor, "first of pair\nsecond of pair", "anchor trims outer blank lines and space")
+    -- The prompt's generic-first-line case: a bare `}` repeats, so the
+    -- second line is what pins the occurrence; with no hinted end_line the
+    -- anchor pair itself supplies it.
+    vim.fn.writefile({ "}", "return 1", "}", "return 2", "}", "return 3" }, anchor_dir .. "/generic.lua")
+    local generic = anchor_tour({ file = "generic.lua", line = 1, anchor = "}\nreturn 3", why = "Generic pair." })
+    eq(assert(generic.steps[1]).line, 5, "two-line anchor disambiguates a generic first line")
+    eq(assert(generic.steps[1]).end_line, 6, "two-line anchor supplies end_line when none is hinted")
     local clamped = anchor_tour({ file = "main.lua", line = 1, end_line = 99, anchor = "theta", why = "Clamp." })
     eq(assert(clamped.steps[1]).line, 10, "anchor with a long hinted span resolves its line")
     eq(assert(clamped.steps[1]).end_line, 13, "shifted end_line clamps to the file end")
@@ -290,27 +297,70 @@ return function(H)
     end
   end
 
-  -- parse: stored meta (timestamp/repo/branch/head) is kept; junk meta
-  -- drops to nil instead of failing a load whose steps are fine.
+  -- parse: timestamp/repo/branch/head are stamped from git at load, so a
+  -- file's own copies never reach the stale check; junk stored meta is
+  -- stamped over the same way. `base` is kept from the file (the viewer
+  -- cannot derive the ref a round was diffed against). The fixture is a
+  -- real repository with a commit, so the stamped branch/head are
+  -- non-nil and a later commit must read as stale.
+  local meta_repo = vim.fn.tempname()
+  vim.fn.mkdir(meta_repo, "p")
+  H.run_git({ "git", "init", "-q", "-b", "main", meta_repo })
+  H.run_git({
+    "git",
+    "-C",
+    meta_repo,
+    "-c",
+    "user.email=t@example.com",
+    "-c",
+    "user.name=t",
+    "commit",
+    "-q",
+    "--allow-empty",
+    "-m",
+    "init",
+  })
+  local meta_root = assert(tour_mod.git_root(meta_repo))
   local meta_tour = assert(tour_mod.parse({
     timestamp = 1730000000,
-    repo = "/repo",
+    repo = "/elsewhere",
     branch = "feat/test",
     head = "abc1234",
+    base = "main",
     steps = { { file = "a.lua", line = 1, why = "Meta step." } },
-  }, root, "/store/tour.json"))
-  eq(meta_tour.timestamp, 1730000000, "parse keeps timestamp")
-  eq(meta_tour.repo, "/repo", "parse keeps repo")
-  eq(meta_tour.branch, "feat/test", "parse keeps branch")
-  eq(meta_tour.head, "abc1234", "parse keeps head")
+  }, meta_root, "/store/tour.json"))
+  eq(meta_tour.timestamp == 1730000000, false, "parse stamps timestamp at load, ignoring the stored copy")
+  eq(type(meta_tour.timestamp), "number", "parse stamps a numeric timestamp")
+  eq(meta_tour.repo, meta_root, "parse stamps repo from the resolution root")
+  eq(meta_tour.branch, "main", "parse stamps branch from git, ignoring the stored copy")
+  eq(meta_tour.head, tour_mod.head_of(meta_root), "parse stamps head from git, ignoring the stored copy")
+  eq(meta_tour.head ~= nil, true, "parse stamps a non-nil head inside a repository")
+  eq(meta_tour.base, "main", "parse keeps the stored base")
   local junk_meta = assert(tour_mod.parse({
     timestamp = "1730000000",
     HEAD = "abc1234",
     steps = { { file = "a.lua", line = 1, why = "Junk meta step." } },
-  }, root, "/t.json"))
-  eq(junk_meta.timestamp, nil, "parse drops a string timestamp")
-  eq(junk_meta.head, nil, "parse ignores the HEAD alias")
-  eq(junk_meta.repo, root, "parse repo defaults to the resolution root")
+  }, meta_root, "/t.json"))
+  eq(type(junk_meta.timestamp), "number", "parse stamps timestamp over string junk")
+  eq(junk_meta.head, tour_mod.head_of(meta_root), "parse stamps head over junk meta, HEAD alias ignored")
+  eq(junk_meta.repo, meta_root, "parse repo defaults to the resolution root")
+  eq(tour_mod.stale_reason(meta_tour), nil, "a freshly stamped tour is not stale")
+  H.run_git({
+    "git",
+    "-C",
+    meta_repo,
+    "-c",
+    "user.email=t@example.com",
+    "-c",
+    "user.name=t",
+    "commit",
+    "-q",
+    "--allow-empty",
+    "-m",
+    "second",
+  })
+  contains(tour_mod.stale_reason(meta_tour) or "", "head changed", "stale check sees a commit after the stamp")
+  vim.fn.delete(meta_repo, "rf")
 
   -- parse: a deleted step keeps its kind, is never missing, and a literal
   -- % in a path is not expanded. Only `kind` names the role.

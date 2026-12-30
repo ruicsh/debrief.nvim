@@ -31,10 +31,10 @@ local locate = require("debrief.locate")
 ---@field steps DebriefStep[]
 ---@field path string absolute path of the tour JSON file
 ---@field root string directory step paths resolve against (the repository root for a stored tour)
----@field timestamp? number epoch seconds the tour was written at
----@field repo string repository root the tour describes (the stored `repo`, else `root`)
----@field branch? string branch the tour was written on; nil when detached
----@field head? string short HEAD the tour was written against
+---@field timestamp number epoch seconds the tour loaded at (viewer-stamped from git, never the file's copy)
+---@field repo string repository root the tour describes (the resolution `root`)
+---@field branch? string branch stamped at load; nil when detached
+---@field head? string short HEAD stamped at load; nil outside a repository or before any commit
 ---@field base? string ref the round was diffed against, when the request named one
 ---@field validation? DebriefValidation local load-time checks set by parse; warn-only, never rejects a tour
 
@@ -375,20 +375,21 @@ local function hash(str)
   return digest:sub(1, 16)
 end
 
----State a tour written for `root` now names: when, which repository, branch,
----and short HEAD. The request prompt stamps these into the tour file.
+---State a tour loaded for `root` now names: when it loaded, which repository,
+---branch, and short HEAD. The viewer stamps these onto a parsed tour at load;
+---copies in the tour file are ignored, so an agent miscopying them cannot
+---trip the stale check.
 ---@param root string
 ---@param base? string ref the round is diffed against, when resolved
 ---@return { timestamp: number, repo: string, branch: string|nil, head: string|nil, base: string|nil }
 function M.meta(root, base)
-  local branch = M.branch_of(root)
-  local head = M.head_of(root)
+  local branch, head = ref_state(root)
   return { timestamp = os.time(), repo = root, branch = branch, head = head, base = base }
 end
 
 ---Why `t` no longer describes `t.root`, or nil when it still does. A tour
----names the branch and short HEAD it was written against; either moving
----means its line numbers may point at different code. A dimension git
+---names the branch and short HEAD stamped when it loaded; either moving
+---since means its line numbers may point at different code. A dimension git
 ---cannot answer (detached HEAD, unborn branch, no git) is skipped, never
 ---guessed at.
 ---@param t DebriefTour
@@ -796,24 +797,18 @@ end
 ---documented object (`{ title, summary, steps }`). Step paths resolve
 ---against `root`, which `read` takes from the stored `repo` (or an explicit
 ---root) so a stored tour carries repository-relative paths even though the
----file lives in the data dir. Stored meta (`timestamp`, `repo`, `branch`,
----`head`) is kept on the tour; absent junk stays nil.
+---file lives in the data dir. `timestamp`/`repo`/`branch`/`head` are stamped
+---from git at load (file copies ignored); `base` is kept from the file,
+---since the viewer cannot derive the ref a round was diffed against.
 ---@param data any decoded JSON
 ---@param root string
 ---@param path string absolute tour file path
 ---@return DebriefTour|nil
 ---@return string|nil err
 function M.parse(data, root, path)
-  local raw_steps, title, summary
-  local timestamp, repo, branch, head, base
+  local raw_steps, title, summary, base
   if type(data) == "table" and data.steps ~= nil then
     raw_steps, title, summary = data.steps, data.title, data.summary
-    if type(data.timestamp) == "number" then
-      timestamp = math.floor(data.timestamp)
-    end
-    repo = opt_string(data.repo)
-    branch = opt_string(data.branch)
-    head = opt_string(data.head)
     base = opt_string(data.base)
   else
     return nil, "debrief has no steps"
@@ -840,6 +835,8 @@ function M.parse(data, root, path)
   if type(summary) ~= "string" or summary == "" then
     summary = nil
   end
+  local stamped = M.meta(root, base)
+  local timestamp, repo, branch, head = stamped.timestamp, stamped.repo, stamped.branch, stamped.head
   ---@type DebriefTour
   local parsed = {
     title = title,
@@ -848,7 +845,7 @@ function M.parse(data, root, path)
     path = path,
     root = root,
     timestamp = timestamp,
-    repo = repo or root,
+    repo = repo,
     branch = branch,
     head = head,
     base = base,
@@ -898,9 +895,10 @@ local function escape_stray_backslashes(content)
 end
 
 ---Read and parse the tour at `path`. Step paths resolve against `root` when
----given, else the tour's stored `repo`, else the tour file's directory. A
----missing or malformed file returns an error naming the path, never a
----partial tour.
+---given, else the tour's stored `repo` (older tours carry one), else the git
+---root at the working directory for a tour in the debrief store, else the
+---tour file's directory. A missing or malformed file returns an error
+---naming the path, never a partial tour.
 ---@param path string
 ---@param root? string directory step paths resolve against
 ---@return DebriefTour|nil
@@ -932,7 +930,19 @@ function M.read(path, root)
     base = opt_string(data.repo)
   end
   if not base then
-    base = vim.fn.fnamemodify(abs_path, ":h")
+    -- A tour in the debrief store lives outside the repository it
+    -- describes, so its steps resolve against the working directory's
+    -- git root; every other tour keeps resolving against its own
+    -- directory. Configured-path tours get their root from the caller
+    -- (`init.store_root`), not from here.
+    local tour_dir = vim.fn.fnamemodify(abs_path, ":h")
+    local store_dir = normalize(joinpath(vim.fn.stdpath("data"), "debrief"))
+    if tour_dir == store_dir then
+      base = M.git_root(vim.fn.getcwd())
+    end
+    if not base then
+      base = tour_dir
+    end
   end
   local resolved = normalize(vim.fn.fnamemodify(base, ":p"))
   return M.parse(data, resolved, abs_path)

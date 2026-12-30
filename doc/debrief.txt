@@ -60,16 +60,17 @@ If the agent runs outside Neovim, put this in `AGENTS.md` /
 
     After finishing a multi-file change, write the debrief to the
     store path shown by `:Debrief path` (per repo+branch, under
-    `stdpath("data")/debrief/`), copying `timestamp`/`repo`/
-    `branch`/`head`/`base` from the `:Debrief prompt` output:
+    `stdpath("data")/debrief/`), copying `base` from the
+    `:Debrief prompt` output (`timestamp`/`repo`/`branch`/`head`
+    are stamped by the viewer from git on load — do not write
+    them):
     {
-      "timestamp": 0, "repo": "abs/repo", "branch": "main",
-      "head": "abc1234", "base": "main", "title": "Short title",
+      "base": "main", "title": "Short title",
       "summary": "1-3 sentences on the overall change.",
       "steps": [
         {
           "file": "path/to/file", "kind": "core",
-          "anchor": "exact single line of code starting the block",
+          "anchor": "exact line(s) of code starting the block",
           "line": 42, "end_line": 57,
           "why": "One sentence explaining why this change exists.",
           "also": [
@@ -84,13 +85,20 @@ If the agent runs outside Neovim, put this in `AGENTS.md` /
       (tests, types, docs, config) into `also`, each with its own
       anchor, and name them in `why`.
     - For every non-deleted step and `also` entry, set `anchor` to a
-      verbatim, trimmed single line of code from the start of the
-      target block, visible right in the `git diff` output (strip the
-      diff marker and leading indentation; for untracked files, read
-      just the block start).
-    - Use the diff hunk header (`@@ -a,b +c,d @@`) for approximate
-      `line` and `end_line` values. Do not run extra file reads just
-      to count or verify line numbers; the viewer resolves `anchor`
+      verbatim, trimmed line of code from the start of the target
+      block, visible right in the `git diff` output (strip the diff
+      marker and leading indentation; for untracked files, read just
+      the block start). When that line is generic on its own (`}`,
+      `return`, `end`, `)`, `});`), use two consecutive lines
+      instead — the generic line plus the next line — in the one
+      `anchor` string.
+    - Use the diff hunk header (`@@ -a,b +c,d @@`) for an approximate
+      `line` hint, and include `end_line` only when the block end is
+      visible in the diff. Omit `end_line` when unsure instead of
+      guessing: the viewer snaps a declaration's end from Treesitter
+      on load, and a missing `end_line` otherwise highlights just
+      the anchor line(s). Do not run extra file reads just to count
+      or verify line numbers; the viewer resolves `anchor`
       dynamically.
     - For deleted files, omit `anchor`/`line`/`end_line` and set
       `"kind": "deleted"` with the old path. For renamed files, use
@@ -234,10 +242,6 @@ Click a step      Jump to it (an annex row lands on that entry)
 DEBRIEF FORMAT                                *debrief-format*
 
     {
-      "timestamp": 1730000000,
-      "repo": "/abs/repo/root",
-      "branch": "feat/auth",
-      "head": "abc1234",
       "title": "short name for this round",
       "summary": "one or two sentences on the whole round",
       "steps": [
@@ -252,19 +256,22 @@ DEBRIEF FORMAT                                *debrief-format*
 
 `steps` must be non-empty; each step needs `file` (a missing or
 junk `why` loads blank). `line` defaults to 1, `title` to
-`Debrief`; `end_line` is optional, `summary` tops the HUD (max 3
-lines). Kept metadata: `timestamp`, `repo`, `branch`, `head`,
-`base`.
+`Debrief`; `end_line` is optional (omit when unsure), `summary`
+tops the HUD (max 3 lines). `timestamp`/`repo`/`branch`/`head`
+are stamped by the viewer from git on load (copies in the file
+are ignored); `base` is kept from the file.
 
 `anchor` (optional, steps and `also`) is the code the step points
 at, as plain text — prompt-generated tours quote one verbatim,
-trimmed line starting the block, and the parser also accepts a
-short multi-line snippet. On load the plugin searches the
+trimmed line starting the block (two consecutive lines when the
+first is generic, e.g. `}` or `return`), and the parser also
+accepts a short multi-line snippet. On load the plugin searches the
 target file for it — exact consecutive lines first, then (for a
 one-line anchor) a plain substring — and picks the match nearest the
 hinted `line` when it repeats. A matched anchor replaces `line`, and
 a hinted `end_line` shifts by the same delta (span preserved, clamped
-to EOF), so drifted counts land on the quoted code. Matching ignores
+to EOF), so drifted counts land on the quoted code; with no hinted
+end the anchor's own last line stands. Matching ignores
 indentation and spacing runs. Omitted, junk, or unmatched anchors
 fall back silently to `line`/`end_line` as written; no schema break.
 Treesitter polish follows anchoring: when the resolved line opens a
@@ -272,7 +279,8 @@ block declaration (function, method, class, `if`, ...) and a parser
 is available for the file, `end_line` snaps to the node's end if it
 was absent or more than 2 lines off — mid-block lines and close,
 pinned ends are left alone, and files without a parser keep their
-lines as resolved.
+lines as resolved; an omitted `end_line` off a declaration start
+highlights just the anchor line(s).
 
 `kind: "deleted"` is a gone file, never missing; walking counts
 it visited but lands nowhere; HUD shows `D` before the filename
@@ -290,9 +298,11 @@ stay on the main `file`; `]f`/`[f` or `:Debrief also-next`/
 lands, `<CR>` enters, `y` yanks; missing annex shows `!` and
 counts in the title total.
 
-Paths resolve against the current repo root for a stored debrief
-loaded from its own repo, else stored `repo`, else the debrief
-file's directory; absolute paths as written.
+Configured/store tours resolve against the current repo root.
+Other tours resolve against an explicit read root, else stored
+`repo` (older tours carry one; new tours do not), else the cwd
+git root for a store-dir tour, else the debrief file's directory;
+absolute paths as written.
 
 Parsing is strict about shape: bare-array tours and
 numeric-string lines are rejected, and only canonical keys are
@@ -303,8 +313,9 @@ to 1, `end_line` before `line` clamps to `line`, jumps past EOF
 clamp to the last line.
 
 A malformed debrief fails the load, naming the step/path.
-Stale branch/head or missing files warn and badge in the HUD,
-refreshed on `BufEnter`/`FocusGained`. Local validation counts
+Branch/head moved since load (values stamped at load) or missing
+files warn and badge in the HUD, refreshed on
+`BufEnter`/`FocusGained`. Local validation counts
 (uncovered changed non-lockfile files, anchor misses, blank
 `why`, duplicate resolved locations) also warn and badge, but
 never reject a load. While watching, an
@@ -376,7 +387,7 @@ LUA API                                          *debrief-api*
     require("debrief").tour()       -- loaded debrief or nil
     require("debrief").current()    -- 1-based step; 1 if none
 
-Debrief: `{ title, summary?, steps, path, root, timestamp?, repo,
+Debrief: `{ title, summary?, steps, path, root, timestamp, repo,
 branch?, head?, base? }`; step:
 `{ file, abs_path, anchor?, line, end_line?, kind?, old_file?, why,
 also }` (with `line`/`end_line` already anchor-resolved when an

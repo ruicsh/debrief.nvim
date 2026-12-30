@@ -2,6 +2,7 @@
 -- anchor clamps, tab jumps, watcher reload. Builds the shared tour
 -- dir and returns it (with ar) as ctx for the request/status suites.
 local hud = require("debrief.hud")
+local tour_mod = require("debrief.tour")
 
 return function(H, ar)
   local eq = H.eq
@@ -21,6 +22,15 @@ return function(H, ar)
     })
     vim.fn.writefile(vim.split(body, "\n"), dir .. "/.debrief.json")
   end
+  -- The shared tour dir is a git repository and the working directory
+  -- for the HUD suites: configured/store tours resolve steps against
+  -- the cwd git root, so the fixtures' repo-relative steps land here.
+  -- Restored by the status suite (last HUD suite) via ctx.prev_cwd.
+  vim.fn.system({ "git", "init", "-q", "-b", "main", dir })
+  eq(vim.v.shell_error, 0, "hud fixture git init succeeds")
+  dir = assert(tour_mod.git_root(dir))
+  local prev_cwd = vim.fn.getcwd()
+  vim.fn.chdir(dir)
   write_tour("Round one")
 
   -- the HUD recolours its cursor from the saved `guicursor` (global-only)
@@ -154,6 +164,7 @@ return function(H, ar)
     dir = dir,
     hud_win = hud_win,
     original_guicursor = original_guicursor,
+    prev_cwd = prev_cwd,
     write_tour = write_tour,
   }
 end

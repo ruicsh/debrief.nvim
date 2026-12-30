@@ -14,8 +14,10 @@ return function(H, ctx)
   vim.cmd("Debrief close")
   eq(ar.tour(), nil, "user command close forgets the tour")
 
-  -- load: a tour naming another branch, with one step file gone, warns by
-  -- name at load and says so in the HUD title and step list.
+  -- load: a tour naming another branch in its file is not stale — the
+  -- viewer stamps branch from git at load and ignores the file's copy.
+  -- Staleness badges only once the branch moves after that load. One step
+  -- file is gone, which warns by name at load and in the HUD step list.
   local stale_dir = vim.fn.tempname()
   vim.fn.mkdir(stale_dir, "p")
   vim.fn.writefile({ "one", "two" }, stale_dir .. "/a.ts")
@@ -41,17 +43,22 @@ return function(H, ctx)
   vim.notify = stale_orig_notify
   eq(stale_loaded, true, "stale tour still loads")
   local stale_text = table.concat(stale_warnings, "\n")
-  contains(stale_text, "stale", "load warns that the tour is stale")
+  eq(stale_text:find("branch changed", 1, true), nil, "load trusts the branch stamped at load, not the file's copy")
   contains(stale_text, "missing", "load warns about the missing step file")
-  local stale_title, stale_hud_lines = "", {}
-  for _, win in ipairs(vim.api.nvim_list_wins()) do
-    if vim.api.nvim_win_get_config(win).relative ~= "" then
-      stale_hud_lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
-      local chunk = assert(vim.api.nvim_win_get_config(win).title[1])
-      stale_title = tostring(chunk[1])
+  local stale_hud_lines = {}
+  local function stale_title_now()
+    local title = ""
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        stale_hud_lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+        local chunk = assert(vim.api.nvim_win_get_config(win).title[1])
+        title = tostring(chunk[1])
+      end
     end
+    return title
   end
-  contains(stale_title, "stale", "HUD title badges a stale tour")
+  local stale_title = stale_title_now()
+  eq(stale_title:find("stale", 1, true), nil, "HUD title has no stale badge for the branch stamped at load")
   contains(stale_title, "missing", "HUD title badges missing step files")
   local stale_marked = false
   for _, line in ipairs(stale_hud_lines) do
@@ -61,7 +68,7 @@ return function(H, ctx)
   end
   eq(stale_marked, true, "HUD marks the missing step file")
   local stale_status = hud.set_tour(assert(ar.tour()))
-  contains(stale_status.stale or "", "branch changed", "set_tour reports the stale reason")
+  eq(stale_status.stale, nil, "set_tour reports no stale reason against the stamped branch")
   eq(stale_status.missing_count, 1, "set_tour reports the missing count")
   eq(stale_status.missing[2], true, "set_tour reports the missing step index")
   eq(hud.goto_index(2), false, "goto a missing step fails")
@@ -89,14 +96,18 @@ return function(H, ctx)
   end
   eq(gone_dimmed, false, "a step that never opened is not marked visited")
 
-  -- stale refresh: switching the repo to the tour's branch clears the
-  -- badge without reloading the tour file (the BufEnter/FocusGained path).
-  local stale_before = hud.refresh_status()
-  contains(stale_before.stale or "", "branch changed", "refresh_status reports the live stale reason")
+  -- stale refresh: switching the repo away from the branch stamped at
+  -- load badges stale without reloading the tour file (the
+  -- BufEnter/FocusGained path); switching back clears it.
   vim.fn.system({ "git", "-C", stale_dir, "symbolic-ref", "HEAD", "refs/heads/other-branch" })
   eq(vim.v.shell_error, 0, "stale fixture branch switch succeeds")
+  local stale_before = hud.refresh_status()
+  contains(stale_before.stale or "", "branch changed", "refresh_status reports the live stale reason")
+  contains(stale_title_now(), "stale", "HUD title badges a tour stale since load")
+  vim.fn.system({ "git", "-C", stale_dir, "symbolic-ref", "HEAD", "refs/heads/main" })
+  eq(vim.v.shell_error, 0, "stale fixture branch switch back succeeds")
   local stale_after = hud.refresh_status()
-  eq(stale_after.stale, nil, "refresh_status clears stale after the branch matches")
+  eq(stale_after.stale, nil, "refresh_status clears stale after the branch matches the stamp")
   eq(stale_after.missing_count, 1, "refresh_status still reports the missing file")
 
   -- deleted steps: set/goto succeed without opening the gone file.
@@ -420,5 +431,6 @@ return function(H, ctx)
   end
 
   ar._command({ "close" })
+  vim.fn.chdir(ctx.prev_cwd)
   vim.fn.delete(stale_dir, "rf")
 end

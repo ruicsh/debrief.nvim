@@ -34,12 +34,15 @@ return function(H)
     "init",
   })
   local short_head = assert(tour_mod.head_of(store_root))
+  -- Parse stamps branch/head from git at load, so a tour loaded earlier is
+  -- simulated by overwriting the stamped fields afterwards.
   local function stamped_tour(branch, head)
-    return assert(tour_mod.parse({
-      branch = branch,
-      head = head,
+    local stamped = assert(tour_mod.parse({
       steps = { { file = "a.lua", line = 1, why = "Stamped step." } },
     }, store_root, store_root .. "/t.json"))
+    stamped.branch = branch
+    stamped.head = head
+    return stamped
   end
   local live_branch = assert(tour_mod.branch_of(store_root))
   eq(

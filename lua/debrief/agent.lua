@@ -538,15 +538,17 @@ end
 ---caller can keep watching the path and a fix loads in place.
 ---Junk-tolerant tours (blank why, unmatched anchors) still read fine —
 ---local validation badges those, this gate only checks loadability. The
----read root mirrors the watcher's: `cwd` only for the stored tour path,
----otherwise nil (the tour's stored repo, else its own directory).
+---read root mirrors the watcher's: `cwd` only for the configured/store
+---tour path, otherwise nil (the tour's stored repo, else its own
+---directory).
 ---@param tour_path string
 ---@param cwd string?
 ---@return boolean loadable
 ---@return string|nil err
 local function tour_loadable(tour_path, cwd)
   local read_root
-  if cwd and vim.fn.fnamemodify(tour_path, ":p") == tour_mod.store_path(cwd) then
+  local normalized_path = vim.fn.fnamemodify(tour_path, ":p")
+  if cwd and (normalized_path == tour_mod.store_path(cwd) or normalized_path == tour_mod.default_path(cwd)) then
     read_root = cwd
   end
   local parsed, err = tour_mod.read(tour_path, read_root)

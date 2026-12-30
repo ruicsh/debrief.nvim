@@ -34,15 +34,16 @@ local function restore_prev_watch()
   end
 end
 
----Repository root step paths resolve against for a tour at `path`: only a
----stored tour (which lives outside the repo) gets this override, rescuing
----steps even when the agent omitted the stored `repo`. An explicit path
----keeps resolving against its stored repo or its own directory.
+---Repository root step paths resolve against for a tour at `path`: only
+---the configured/store tour (which may live outside the repo) gets this
+---override, rescuing steps even when the agent wrote no stored `repo`.
+---An explicit path keeps resolving against its stored repo or its own
+---directory (a store-dir file falls back to the cwd git root in `read`).
 ---@param path string
 ---@return string|nil
 local function store_root(path)
   local repo_root = tour_mod.git_root(vim.fn.getcwd()) or vim.fn.getcwd()
-  if path == tour_mod.store_path(repo_root) then
+  if path == tour_mod.default_path() or path == tour_mod.store_path(repo_root) then
     return repo_root
   end
   return nil

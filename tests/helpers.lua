@@ -7,6 +7,11 @@ local H = { checks = 0 }
 -- vim.uv arrived in 0.10; 0.9 exposes the same libuv binding as vim.loop.
 H.uv = vim.uv or vim.loop
 
+-- Captured at load (the runner starts at the repo root): suites may
+-- chdir into fixture repositories, so suite files must not resolve
+-- against the current directory.
+local suite_root = vim.fn.getcwd()
+
 function H.eq(actual, expected, msg)
   H.checks = H.checks + 1
   if actual ~= expected then
@@ -58,7 +63,7 @@ end
 ---Load a suite module (tests/<name>.lua, returning a function).
 ---@param name string
 function H.suite(name)
-  local suite = dofile("tests/" .. name .. ".lua")
+  local suite = dofile(suite_root .. "/tests/" .. name .. ".lua")
   return suite
 end
 

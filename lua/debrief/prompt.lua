@@ -604,7 +604,6 @@ end
 ---@return string
 function M.build(path, root, base)
   local base_ref = M.resolve_base(root, base)
-  local meta = tour_mod.meta(root, base_ref)
   local inspect_line = "Inspect the changes yourself (the full git diff --find-renames HEAD hunks for the files listed below, excluding lockfiles, "
     .. "plus any untracked files; lockfiles are listed separately below, get no steps, and must not be inspected — exclude those exact paths from any git diff you run yourself; untracked files are baked below when they fit the budget; read one only past the truncation point). "
     .. "Do not read whole changed files just to count lines. Then write this JSON:"
@@ -614,9 +613,8 @@ function M.build(path, root, base)
       .. "...HEAD hunks, plus any uncommitted changes, excluding lockfiles; lockfiles are listed separately below, get no steps, and must not be inspected — exclude those exact paths from any git diff you run yourself; untracked files are baked below when they fit the budget; read one only past the truncation point). "
       .. "Do not read whole changed files just to count lines. Then write this JSON:"
   end
-  local meta_rule = "- Copy the meta fields (timestamp, repo, branch, head"
-    .. (base_ref and ", base" or "")
-    .. ") into the tour exactly as shown above; they name the state the line numbers refer to."
+  local meta_rule = '- Copy the "base" field exactly as shown; do not write timestamp/repo/branch/head'
+    .. " — the viewer stamps them from git when the tour loads."
   local lines = {
     "A coding round just finished. Write a guided walkthrough tour of it to "
       .. path
@@ -625,18 +623,14 @@ function M.build(path, root, base)
     inspect_line,
     "",
     "{",
-    '  "timestamp": ' .. vim.fn.json_encode(meta.timestamp) .. ",",
-    '  "repo": ' .. vim.fn.json_encode(meta.repo) .. ",",
-    '  "branch": ' .. vim.fn.json_encode(meta.branch) .. ",",
-    '  "head": ' .. vim.fn.json_encode(meta.head) .. ",",
-    '  "base": ' .. vim.fn.json_encode(meta.base) .. ",",
+    '  "base": ' .. vim.fn.json_encode(base_ref) .. ",",
     '  "title": "Short title",',
     '  "summary": "1-3 sentences on the overall change.",',
     '  "steps": [',
     "    {",
     '      "file": "path/to/file",',
     '      "kind": "core",',
-    '      "anchor": "exact single line of code starting the block",',
+    '      "anchor": "exact line(s) of code starting the block",',
     '      "line": 42,',
     '      "end_line": 57,',
     '      "why": "One sentence explaining why this change exists.",',
@@ -654,13 +648,13 @@ function M.build(path, root, base)
       .. "); write them relative to that root, not the tour file's directory.",
     "- Order steps as a reader should meet them: entry point first, then the core logic, then supporting changes, then tests. Not alphabetical, not diff order.",
     "- One waypoint per logical change, not per file, function, or hunk. Aim for 15 steps or fewer; exceed that only for genuinely independent changes. Merge nearby or related hunks in a file into one step at the main hunk (mention the rest in why); add a second waypoint in the same file only for an unrelated change in a distant region.",
-    "- For every non-deleted step and also entry, set anchor to a verbatim, trimmed single line of code from the start of the target block, visible right in the baked diff output (strip the diff marker and leading indentation).",
-    "- Use the diff hunk header (@@ -a,b +c,d @@) — or the numbers already applied in the line-numbered diff below — for approximate line and end_line values. Do not run extra file reads just to count or verify line numbers; the viewer resolves anchor dynamically on load.",
+    "- For every non-deleted step and also entry, set anchor to a verbatim, trimmed line of code from the start of the target block, visible right in the baked diff output (strip the diff marker and leading indentation). When that line is generic on its own (`}`, `return`, `end`, `)`, `});`), use two consecutive lines instead — the generic line plus the next line — in the one anchor string.",
+    "- Use the diff hunk header (@@ -a,b +c,d @@) — or the numbers already applied in the line-numbered diff below — for an approximate line hint, and include end_line only when the block end is visible in the diff. Omit end_line when unsure instead of guessing: the viewer snaps a declaration's end from Treesitter on load, and a missing end_line otherwise highlights just the anchor line(s). Do not run extra file reads just to count or verify line numbers; the viewer resolves anchor dynamically on load.",
     '- For a deleted file, omit anchor and line/end_line and set "kind": "deleted" with its old path.',
     "- Work fast: batch independent git/read calls into single parallel blocks (one block of reads, not one file per turn), run the full diff once, and don't re-run the git status/--name-status listings already given below.",
     "- why is one sentence on the reason for the change, not a restatement of the code.",
     "- Cover every behavior-meaningful change.",
-    "- Fold mechanical companions into the step they support as also entries (each with its own anchor and hinted file/line/end_line).",
+    "- Fold mechanical companions into the step they support as also entries (each with its own anchor and hinted file/line; end_line only when its end is visible).",
     "- Name the folded group in that step's why: tests for one behavior are also entries of the behavior's step, and docs/config for one change likewise.",
     "- Pure formatting and generated files get no entry unless they change behavior.",
     "- Deleted and renamed non-lockfile files always get their own step.",

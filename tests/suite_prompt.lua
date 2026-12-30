@@ -19,11 +19,15 @@ return function(H)
   contains(text, "1-3 sentences on the overall change", "prompt schema asks for a 1-3 sentence summary")
   contains(
     text,
-    '"anchor": "exact single line of code starting the block"',
-    "prompt schema carries a single-line anchor"
+    '"anchor": "exact line(s) of code starting the block"',
+    "prompt schema carries an anchor line (two when generic)"
   )
-  contains(text, "verbatim, trimmed single line", "prompt asks for a verbatim trimmed anchor")
-  contains(text, "approximate line and end_line values", "prompt takes approximate lines from the diff")
+  contains(text, "verbatim, trimmed line of code", "prompt asks for a verbatim trimmed anchor")
+  contains(text, "generic on its own", "prompt names the generic-first-line case")
+  contains(text, "two consecutive lines instead", "prompt allows a two-line anchor for a generic first line")
+  contains(text, "approximate line hint", "prompt takes an approximate line hint from the diff")
+  contains(text, "Omit end_line when unsure instead of guessing", "prompt drops the end_line guessing duty")
+  contains(text, "snaps a declaration's end from Treesitter", "prompt names the treesitter end repair")
   contains(
     text,
     "Do not run extra file reads just to count or verify line numbers",
@@ -39,10 +43,12 @@ return function(H)
   eq(text:find("One waypoint per changed file", 1, true), nil, "prompt no longer mandates a step per file")
   eq(text:find("Cover every file you changed", 1, true), nil, "prompt no longer mandates covering every file")
   contains(text, "relative to the repository root (/repo)", "prompt states step paths resolve against the repo root")
-  contains(text, '"timestamp":', "prompt schema carries timestamp")
-  contains(text, '"repo": "/repo"', "prompt stamps the repo")
-  contains(text, '"branch": null', "prompt renders a missing branch as null")
-  contains(text, '"head": null', "prompt renders a missing head as null")
+  eq(text:find('"timestamp":', 1, true), nil, "prompt schema carries no timestamp for the agent to copy")
+  eq(text:find('"repo":', 1, true), nil, "prompt schema carries no repo for the agent to copy")
+  eq(text:find('"branch":', 1, true), nil, "prompt schema carries no branch for the agent to copy")
+  eq(text:find('"head":', 1, true), nil, "prompt schema carries no head for the agent to copy")
+  contains(text, "do not write timestamp/repo/branch/head", "prompt leaves meta stamping to the viewer")
+  contains(text, '"base": null', "prompt schema still carries base")
   contains(text, "parallel blocks", "prompt batches independent tool calls")
   contains(text, "don't re-run", "prompt skips git listings already baked in")
   eq(

@@ -34,12 +34,8 @@ No global keymaps are installed; add your own via `keys` as above. The HUD gets 
 If your agent runs outside Neovim, put this in `AGENTS.md` / `CLAUDE.md` instead of step 1:
 
 ```markdown
-After finishing a multi-file change, write the debrief to the store path shown by `:Debrief path` in Neovim (per repo+branch, under `stdpath("data")/debrief/`), copying `timestamp`/`repo`/`branch`/`head`/`base` from the `:Debrief prompt` output:
+After finishing a multi-file change, write the debrief to the store path shown by `:Debrief path` in Neovim (per repo+branch, under `stdpath("data")/debrief/`), copying `base` from the `:Debrief prompt` output (`timestamp`/`repo`/`branch`/`head` are stamped by the viewer from git on load — do not write them):
 {
-  "timestamp": 0,
-  "repo": "abs/repo",
-  "branch": "main",
-  "head": "abc1234",
   "base": "main",
   "title": "Short title",
   "summary": "1-3 sentences on the overall change.",
@@ -47,7 +43,7 @@ After finishing a multi-file change, write the debrief to the store path shown b
     {
       "file": "path/to/file",
       "kind": "core",
-      "anchor": "exact single line of code starting the block",
+      "anchor": "exact line(s) of code starting the block",
       "line": 42,
       "end_line": 57,
       "why": "One sentence explaining why this change exists.",
@@ -58,8 +54,8 @@ After finishing a multi-file change, write the debrief to the store path shown b
   ]
 }
 - Order waypoints logically (entry point -> core logic -> supporting), aiming for <= 15 steps. Fold mechanical companions (tests, types, docs, config) into `also`, each with its own anchor, and name them in `why`.
-- For every non-deleted step and `also` entry, set `anchor` to a verbatim, trimmed single line of code from the start of the target block, visible right in the `git diff` output (strip the diff marker and leading indentation; for untracked files, read just the block start).
-- Use the diff hunk header (`@@ -a,b +c,d @@`) for approximate `line` and `end_line` values. Do not run extra file reads just to count or verify line numbers; the viewer resolves `anchor` dynamically.
+- For every non-deleted step and `also` entry, set `anchor` to a verbatim, trimmed line of code from the start of the target block, visible right in the `git diff` output (strip the diff marker and leading indentation; for untracked files, read just the block start). When that line is generic on its own (`}`, `return`, `end`, `)`, `});`), use two consecutive lines instead — the generic line plus the next line — in the one `anchor` string.
+- Use the diff hunk header (`@@ -a,b +c,d @@`) for an approximate `line` hint, and include `end_line` only when the block end is visible in the diff. Omit `end_line` when unsure instead of guessing: the viewer snaps a declaration's end from Treesitter on load, and a missing `end_line` otherwise highlights just the anchor line(s). Do not run extra file reads just to count or verify line numbers; the viewer resolves `anchor` dynamically.
 - For deleted files, omit `anchor`/`line`/`end_line` and set `"kind": "deleted"` with the old path. For renamed files, use one `"kind": "renamed"` step with the new path in `file` and the old path in `old_file` only (no separate deleted step).
 - Cover every behavior-meaningful change.
 - Lockfiles (`package-lock.json`, `yarn.lock`, `Cargo.lock`, `go.sum`, ...) are excluded from the diff: do not inspect them or make steps for them; mention a dependency bump in the summary only when its manifest (`package.json`, `go.mod`, `Cargo.toml`) changed.
@@ -144,10 +140,6 @@ Unknown subcommands warn and list the valid ones. Subcommand names complete; aft
 
 ```json
 {
-  "timestamp": 1730000000,
-  "repo": "/abs/repo/root",
-  "branch": "feat/auth",
-  "head": "abc1234",
   "title": "Auth refactor",
   "summary": "Session validation moved into one middleware.",
   "steps": [
@@ -172,14 +164,14 @@ Unknown subcommands warn and list the valid ones. Subcommand names complete; aft
 
 | Topic | Rules |
 | --- | --- |
-| `steps` | Non-empty; each step requires `file` (missing/junk `why` loads blank). Defaults `line` 1, `title` `Debrief`; `end_line` optional. `summary` tops the HUD (max 3 lines). Kept metadata: `timestamp`, `repo`, `branch`, `head`, `base`. |
-| `anchor` | Optional (steps/`also`): plain-text snippet starting the block — prompt tours quote one verbatim, trimmed line; parser accepts short multi-line too. **Resolve:** exact consecutive lines, then (one-line only) substring; nearest to hinted `line` wins, replaces `line`, shifts hinted `end_line` by the same delta (span kept, EOF-clamped). Ignores indentation/spacing. Omitted/junk/unmatched → `line`/`end_line` as written. **Treesitter:** resolved line opens a block (function/method/class/`if`/…) and parser available → `end_line` snaps to node end if absent or >2 lines off; otherwise resolved lines stay. |
+| `steps` | Non-empty; each step requires `file` (missing/junk `why` loads blank). Defaults `line` 1, `title` `Debrief`; `end_line` optional (omit when unsure; see `anchor`). `summary` tops the HUD (max 3 lines). Viewer-stamped metadata: `timestamp`, `repo`, `branch`, `head` come from git at load (file copies ignored); `base` is kept from the file. |
+| `anchor` | Optional (steps/`also`): plain-text snippet starting the block — prompt tours quote one verbatim, trimmed line (two consecutive when the first is generic, e.g. `}` or `return`); parser accepts short multi-line too. **Resolve:** exact consecutive lines, then (one-line only) substring; nearest to hinted `line` wins, replaces `line`, shifts hinted `end_line` by the same delta (span kept, EOF-clamped; no hinted end → the anchor's own last line). Ignores indentation/spacing. Omitted/junk/unmatched → `line`/`end_line` as written. **Treesitter:** resolved line opens a block (function/method/class/`if`/…) and parser available → `end_line` snaps to node end if absent or >2 lines off; otherwise resolved lines stay (an omitted `end_line` off a declaration highlights just the anchor line(s)). |
 | `kind: "deleted"` | Gone, never missing. Walk: counts visited, lands nowhere. HUD: `D` before filename (`!` = missing). |
 | `kind: "renamed"` | `file` = new path (targeted; missing if gone), `old_file` = old. HUD: `M`, `old -> new`. `old_file` alone (any kind) also marks it moved. |
 | `also` | Annex `{file, line?, end_line?, anchor?, kind?, old_file?}` (no `why`), under `why`. Walks stay on main file; `]f`/`[f`, `:Debrief also-next`/`also-prev` cycle annex, skipping missing/deleted. Click lands, `<CR>` enters, `y` yanks. Missing: `!`, counts in title total. |
-| Paths | Against current repo root (stored debrief from its own repo), else stored `repo`, else debrief file's directory. Absolute paths as written. |
+| Paths | Configured/store tours resolve against the current repo root. Other tours: an explicit read root, else stored `repo` (older tours carry one; new tours do not), else the cwd git root for a store-dir tour, else the tour file's directory. Absolute paths as written. |
 | Parsing | Strict shape, canonical keys only: bare-array tours and numeric-string lines are rejected; alias/unknown keys are ignored (a step naming its path only as `path` then fails for missing `file`). Clamps: <1 → 1, `end_line` < `line` → `line`, past EOF → last line. |
-| Errors / staleness | Malformed → load fails, naming step/path. Stale branch/head, missing files → warn + HUD badge (refreshed on `BufEnter`/`FocusGained`). Local validation (uncovered changed non-lockfile files, anchor misses, blank `why`, duplicate resolved locations) → warn + HUD badge only, never rejects. Watched rewrite: invalid → warn, old kept; valid → reload at current step. |
+| Errors / staleness | Malformed → load fails, naming step/path. Branch/head moved since load (the values stamped at load), missing files → warn + HUD badge (refreshed on `BufEnter`/`FocusGained`). Local validation (uncovered changed non-lockfile files, anchor misses, blank `why`, duplicate resolved locations) → warn + HUD badge only, never rejects. Watched rewrite: invalid → warn, old kept; valid → reload at current step. |
 
 ## Highlight groups
 
@@ -223,11 +215,11 @@ d.toggle()      -- boolean (visible after); cancels a pending request
 d.next(count?) / d.prev(count?) -- boolean; wrapped walk, count steps
 d.also_next(count?) / d.also_prev(count?) -- boolean; cycle annex locations in current step
 d.close()
-d.tour()        -- loaded debrief ({ title, summary?, steps, path, root, timestamp?, repo, branch?, head?, base? }) or nil
+d.tour()        -- loaded debrief ({ title, summary?, steps, path, root, timestamp, repo, branch?, head?, base? }) or nil
 d.current()     -- 1-based current step (1 when no debrief loaded)
 ```
 
-A debrief is `{ title, summary?, steps, path, root, timestamp?, repo, branch?, head?, base? }`; a step is `{ file, abs_path, anchor?, line, end_line?, kind?, old_file?, why, also }` (with `line`/`end_line` already anchor-resolved when an anchor matched), where `also` entries are `{ file, abs_path, anchor?, line, end_line?, kind?, old_file? }`. `first`/`last` are `:Debrief` subcommands only.
+A debrief is `{ title, summary?, steps, path, root, timestamp, repo, branch?, head?, base? }`; a step is `{ file, abs_path, anchor?, line, end_line?, kind?, old_file?, why, also }` (with `line`/`end_line` already anchor-resolved when an anchor matched), where `also` entries are `{ file, abs_path, anchor?, line, end_line?, kind?, old_file? }`. `first`/`last` are `:Debrief` subcommands only.
 
 ## Health, tests, license
 
