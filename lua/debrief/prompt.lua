@@ -13,6 +13,8 @@ local uv = vim.uv or vim.loop
 ---  wins, then this, then the upstream); nil with none resolvable
 ---@field diff_lines? number numbered-diff lines baked per prompt section,
 ---  fair-shared across files; nil = the default budget
+---@field sink? fun(text: string, done: fun(ok?: boolean, err?: string, completed?: boolean)): boolean|nil receives
+---  the prompt instead of a direct agent (consumed by debrief.agent)
 
 ---@type DebriefRequestOpts
 local opts = {}
@@ -155,14 +157,14 @@ local function changed_line_path(line)
   return (path:gsub('^"', ""):gsub('"$', ""))
 end
 
----Split changed-file lines into lockfile lines and the rest, each capped
----by `cap_lines`: lockfiles get their own prompt section instead of
----spending main-list slots. Classification is by the new path: renaming
----a file onto a lockfile name makes it a lockfile here.
+---Split changed-file lines into lockfile lines and the rest (uncapped):
+---lockfiles get their own prompt section instead of spending main-list
+---slots. Classification is by the new path: renaming a file onto a
+---lockfile name makes it a lockfile here.
 ---@param out string[]|nil
 ---@return string[] main
 ---@return string[] lockfiles
-local function split_lockfiles(out)
+local function split_lockfile_lines(out)
   local main, lockfiles = {}, {}
   for _, line in ipairs(out or {}) do
     if is_lockfile(changed_line_path(line)) then
@@ -171,7 +173,7 @@ local function split_lockfiles(out)
       table.insert(main, line)
     end
   end
-  return cap_lines(main), cap_lines(lockfiles)
+  return main, lockfiles
 end
 
 ---Append one changed-files section (main list, then its lockfiles under
@@ -196,34 +198,87 @@ local function append_changed_files(lines, heading, main, lockfiles)
   end
 end
 
----Changed files in `root`, one `git status --porcelain` line each, capped,
----lockfiles split into their own list (see `split_lockfiles`).
+---Worktree changed lines in `root` (uncapped, lockfiles split out):
 ---`--find-renames` keeps a staged rename paired (`R  old -> new`) even
 ---under a `diff.renames=false` config, where it would read as a separate
----delete plus add. Empty outside a repository or on a clean tree; the
----agent still runs its own git commands.
+---delete plus add.
+---@param root string
+---@return string[] main
+---@return string[] lockfiles
+local function status_changed_lines(root)
+  local out = git_lines(root, { "status", "--porcelain", "--find-renames" })
+  return split_lockfile_lines(out)
+end
+
+---Changed lines vs `base` (uncapped, lockfiles split out):
+---`--name-status` (not `--name-only`) plus explicit rename detection
+---keeps both paths of a rename (`R100 old new`) instead of a bare new
+---name — or, with renames off, an unrelated-looking add and delete.
+---@param root string
+---@param base string
+---@return string[] main
+---@return string[] lockfiles
+local function base_changed_lines(root, base)
+  local out =
+    git_lines(root, { "diff", "--name-status", "--find-renames", "--no-color", "--no-ext-diff", base .. "...HEAD" })
+  return split_lockfile_lines(out)
+end
+
+---Changed files in `root`, one `git status --porcelain` line each, capped,
+---lockfiles split into their own list (`split_lockfile_lines`). Empty
+---outside a repository or on a clean tree; the agent still runs its own
+---git commands.
 ---@param root string
 ---@return string[] main
 ---@return string[] lockfiles
 local function changed_files(root)
-  local out = git_lines(root, { "status", "--porcelain", "--find-renames" })
-  return split_lockfiles(out)
+  local main, lockfiles = status_changed_lines(root)
+  return cap_lines(main), cap_lines(lockfiles)
 end
 
 ---Files changed vs `base` (`git diff --name-status --find-renames
 ---base...HEAD`), capped, lockfiles split likewise; this is what names a
----committed round, where status alone is clean. `--name-status` (not
----`--name-only`) plus explicit rename detection keeps both paths of a
----rename (`R100 old new`) instead of a bare new name — or, with renames
----off, an unrelated-looking add and delete.
+---committed round, where status alone is clean.
 ---@param root string
 ---@param base string
 ---@return string[] main
 ---@return string[] lockfiles
 local function changed_vs_base(root, base)
-  local out =
-    git_lines(root, { "diff", "--name-status", "--find-renames", "--no-color", "--no-ext-diff", base .. "...HEAD" })
-  return split_lockfiles(out)
+  local main, lockfiles = base_changed_lines(root, base)
+  return cap_lines(main), cap_lines(lockfiles)
+end
+
+---Changed non-lockfile paths in `root` (uncapped, sorted, de-duplicated):
+---the union of the worktree status set above and, when `base` is given,
+---the committed `base...HEAD` set, each reduced to its new path.
+---The HUD subtracts the paths a tour references from this set locally.
+---Empty outside a repository or on a clean tree. A `base` that fails
+---`is_valid_base_shape` is ignored (status set only): tour JSON is
+---untrusted input, and a leading `-` would reach `git diff` as an option.
+---@param root string
+---@param base? string
+---@return string[]
+function M.changed_paths(root, base)
+  ---@type table<string, boolean>
+  local seen = {}
+  local paths = {}
+  local function add(lines)
+    for _, line in ipairs(lines) do
+      local path = changed_line_path(line)
+      if path ~= "" and not seen[path] then
+        seen[path] = true
+        paths[#paths + 1] = path
+      end
+    end
+  end
+  local status_main = status_changed_lines(root)
+  add(status_main)
+  if base and M.is_valid_base_shape(base) then
+    local base_main = base_changed_lines(root, base)
+    add(base_main)
+  end
+  table.sort(paths)
+  return paths
 end
 
 ---Old/new start lines of one unified-diff hunk header (`@@ -a[,n] +b[,m] @@`):
@@ -721,18 +776,18 @@ end
 ---@param path string absolute tour file path
 ---@param root string repository root the tour steps are relative to
 ---@param on_requested fun(path: string, root: string, completed: boolean)
----@param on_failed? fun(err: string)
+---@param on_failed? fun(err: string, reason?: string)
 ---@param base? string explicit diff base for this request
 function M.request(path, root, on_requested, on_failed, base)
   local text = M.build(path, root, base)
-  agent_mod.deliver(text, function(ok, err, completed)
+  agent_mod.deliver(text, function(ok, err, completed, reason)
     if not ok then
       -- A cancel is the user taking the request back, not a failure.
       if err ~= "cancelled" then
         notify("Failed to send debrief request: " .. tostring(err or "sink reported failure"), vim.log.levels.ERROR)
       end
       if on_failed then
-        on_failed(err or "sink reported failure")
+        on_failed(err or "sink reported failure", reason)
       end
       return
     end

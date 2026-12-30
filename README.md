@@ -179,7 +179,7 @@ Unknown subcommands warn and list the valid ones. Subcommand names complete; aft
 | `also` | Annex `{file, line?, end_line?, anchor?, kind?, old_file?}` (no `why`), under `why`. Walks stay on main file; `]f`/`[f`, `:Debrief also-next`/`also-prev` cycle annex, skipping missing/deleted. Click lands, `<CR>` enters, `y` yanks. Missing: `!`, counts in title total. |
 | Paths | Against current repo root (stored debrief from its own repo), else stored `repo`, else debrief file's directory. Absolute paths as written. |
 | Parsing | Strict shape, canonical keys only: bare-array tours and numeric-string lines are rejected; alias/unknown keys are ignored (a step naming its path only as `path` then fails for missing `file`). Clamps: <1 → 1, `end_line` < `line` → `line`, past EOF → last line. |
-| Errors / staleness | Malformed → load fails, naming step/path. Stale branch/head, missing files → warn + HUD badge (refreshed on `BufEnter`/`FocusGained`). Watched rewrite: invalid → warn, old kept; valid → reload at current step. |
+| Errors / staleness | Malformed → load fails, naming step/path. Stale branch/head, missing files → warn + HUD badge (refreshed on `BufEnter`/`FocusGained`). Local validation (uncovered changed non-lockfile files, anchor misses, blank `why`, duplicate resolved locations) → warn + HUD badge only, never rejects. Watched rewrite: invalid → warn, old kept; valid → reload at current step. |
 
 ## Highlight groups
 

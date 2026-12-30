@@ -120,10 +120,14 @@ end
 ---match nearest the hinted `line` replaces it, and a hinted `end_line`
 ---shifts by the same delta (span preserved), clamped to the file end. No
 ---anchor, no match, or an unreadable/deleted file keeps the hinted lines
----exactly as written.
+---exactly as written. Records `anchor_hit` on the location: true when the
+---anchor matched, false when an anchor was present but matched nothing,
+---nil when no anchor was attempted (absent, blank, unreadable file, or a
+---deleted location, whose anchor is never resolved).
 ---@param cache table<string, string[]|false>
 ---@param loc table location with anchor/abs_path/line/end_line/kind
 local function resolve_anchor(cache, loc)
+  loc.anchor_hit = nil
   if loc.anchor == nil or loc.kind == "deleted" then
     return
   end
@@ -138,8 +142,10 @@ local function resolve_anchor(cache, loc)
   local hint_line = loc.line
   local found = find_anchor(file_lines, anchor_lines, hint_line)
   if not found then
+    loc.anchor_hit = false
     return
   end
+  loc.anchor_hit = true
   local delta = found - hint_line
   loc.line = found
   if loc.end_line then

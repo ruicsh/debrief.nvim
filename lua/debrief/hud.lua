@@ -4,6 +4,7 @@ local notify = require("debrief.notify").notify
 local debug_log = require("debrief.notify").debug
 local debug_enabled = require("debrief.notify").debug_enabled
 local tour_mod = require("debrief.tour")
+local prompt_mod = require("debrief.prompt")
 local annex = require("debrief.annex")
 local render = require("debrief.render")
 local icons_mod = require("debrief.icons")
@@ -41,10 +42,22 @@ local missing_count = 0
 local missing_also = {}
 ---@type string|nil
 local stale_reason
+---Local validation counts for the loaded tour (anchor misses, blank why,
+---duplicates, uncovered changed files), recomputed with stale/missing in
+---`refresh_status_values` and badged beside them in the title.
+---@type DebriefValidation|nil
+local validation
 ---Memo of the last tour meta `stale_reason` was computed for (root, branch,
 ---head), so watcher rewrites of the same tour skip the `git` subprocesses.
 ---@type string
 local stale_key = ""
+---Memo of the last uncovered-paths computation: its key names the repo,
+---base, tour covered-set, and tour path; entries younger than the TTL are
+---served without re-running `git status`/`diff` on every BufEnter refresh
+---(walking steps fires those constantly), older ones recompute.
+---@type { key: string, at: number, uncovered: string[] }|nil
+local uncovered_cache
+local UNCOVERED_TTL_MS = 2000
 ---Steps already landed on in the loaded tour: dimmed in the HUD so
 ---walked and unwalked steps read apart at a glance.
 ---@type table<number, boolean>
@@ -104,7 +117,9 @@ end
 ---Window title text for the current state: the waiting label while a
 ---request is pending, else the tour title with the step count, plus
 ---`· stale` / `· N missing` badges when the loaded tour has gone stale
----or lost step files.
+---or lost step files, and the local validation badges beside them
+---(`· N uncovered`, `· N anchor miss(es)`, `· N blank why`,
+---`· N duplicate(s)`) for annoyances that warn but never reject.
 ---@return string
 local function title_text()
   if pending then
@@ -122,6 +137,11 @@ local function title_text()
     end
     if missing_count > 0 then
       text = text .. string.format(" · %d missing", missing_count)
+    end
+    if validation then
+      for _, fragment in ipairs(tour_mod.validation_fragments(validation)) do
+        text = text .. " · " .. fragment
+      end
     end
     return text .. " "
   end
@@ -194,7 +214,9 @@ function M.setup(o)
   -- back, instead of only when the tour file is rewritten.
   local function refresh()
     vim.schedule(function()
-      M.refresh_status()
+      -- BufEnter/FocusGained fire constantly while walking: stale still
+      -- re-derives live, uncovered may serve its short-TTL memo.
+      M.refresh_status({ memoized_uncovered = true })
     end)
   end
   vim.api.nvim_create_autocmd("BufEnter", { group = group, callback = refresh })
@@ -719,16 +741,73 @@ function M.prev(count)
   return M.goto_index((index - 1 - n) % #tour.steps + 1)
 end
 
+---Changed non-lockfile paths in `t`'s repository that no tour location
+---references: `prompt.changed_paths` (the same worktree-status and
+---vs-base sets the request prompt is built from) minus
+---`tour.covered_paths`. Memoized (see `uncovered_cache`): the covered
+---set is recomputed cheaply each call and forms part of the key, so a
+---rewritten tour never inherits another tour's remainder.
+---@param t DebriefTour
+---@param recompute? boolean true bypasses the TTL memo
+---@return string[] uncovered sorted repository-relative paths
+local function uncovered_paths(t, recompute)
+  local root = tour_mod.git_root(t.root or t.repo or "") or t.root or t.repo
+  if not root then
+    return {}
+  end
+  local covered = tour_mod.covered_paths(t, root)
+  local covered_keys = {}
+  for path in pairs(covered) do
+    covered_keys[#covered_keys + 1] = path
+  end
+  table.sort(covered_keys)
+  local key = table.concat({ root, t.base or "", t.path or "", table.concat(covered_keys, "\31") }, "\31")
+  local now = uv.now()
+  if
+    not recompute
+    and uncovered_cache
+    and uncovered_cache.key == key
+    and now - uncovered_cache.at < UNCOVERED_TTL_MS
+  then
+    return uncovered_cache.uncovered
+  end
+  local uncovered = {}
+  for _, path in ipairs(prompt_mod.changed_paths(root, t.base)) do
+    if not covered[path] then
+      uncovered[#uncovered + 1] = path
+    end
+  end
+  uncovered_cache = { key = key, at = now, uncovered = uncovered }
+  return uncovered
+end
+
+---Full validation for `t`: the pure counts from `tour.validation` plus
+---the repository-dependent uncovered remainder computed above.
+---@param t DebriefTour
+---@param recompute_uncovered? boolean true bypasses the uncovered TTL memo
+---@return DebriefValidation
+local function compute_validation(t, recompute_uncovered)
+  local found = tour_mod.validation(t)
+  found.uncovered = uncovered_paths(t, recompute_uncovered)
+  found.uncovered_count = #found.uncovered
+  return found
+end
+
 ---Re-derive missing/stale for the loaded tour. `force` bypasses the
 ---(root, branch, head) memo `set_tour` keeps for watcher rewrites of the
 ---same tour: the stored branch/head in the key never change, but the live
----ones do when HEAD moves under a loaded tour.
+---ones do when HEAD moves under a loaded tour. `recompute_uncovered`
+---bypasses the uncovered TTL memo (explicit refreshes); the BufEnter
+---autocmd path leaves it false and serves the memo while it is fresh.
 ---@param force? boolean
-local function refresh_status_values(force)
+---@param recompute_uncovered? boolean
+local function refresh_status_values(force, recompute_uncovered)
   if not tour then
     return
   end
   missing, missing_count, missing_also = tour_mod.missing_steps(tour)
+  validation = compute_validation(tour, recompute_uncovered)
+  tour.validation = validation
   local key = tour.root .. "\31" .. (tour.branch or "") .. "\31" .. (tour.head or "")
   if force or key ~= stale_key then
     stale_key = key
@@ -754,21 +833,59 @@ local function same_missing(a, b)
   return true
 end
 
+---Whether two validation tables name the same counts and uncovered set.
+---@param a DebriefValidation|nil
+---@param b DebriefValidation|nil
+---@return boolean
+local function same_validation(a, b)
+  if a == nil or b == nil then
+    return a == b
+  end
+  if
+    a.anchor_hits ~= b.anchor_hits
+    or a.anchor_misses ~= b.anchor_misses
+    or a.blank_why ~= b.blank_why
+    or a.duplicates ~= b.duplicates
+    or a.uncovered_count ~= b.uncovered_count
+  then
+    return false
+  end
+  for i, path in ipairs(a.uncovered) do
+    if b.uncovered[i] ~= path then
+      return false
+    end
+  end
+  return true
+end
+
 ---Recompute the loaded tour's stale/missing badges against the live repo
 ---and repaint when they changed. Called on BufEnter/FocusGained so a
----checkout elsewhere is picked up without reloading the tour file.
----@return { stale: string|nil, missing: table<number, boolean>, missing_count: integer, missing_also: table<number, table<number, boolean>> }
-function M.refresh_status()
+---checkout elsewhere is picked up without reloading the tour file; that
+---autocmd path passes `memoized_uncovered` (the uncovered remainder may
+---serve its short-TTL memo), while a plain call always recomputes it.
+---@param opts? { memoized_uncovered?: boolean }
+---@return { stale: string|nil, missing: table<number, boolean>, missing_count: integer, missing_also: table<number, table<number, boolean>>, validation: DebriefValidation|nil, uncovered: string[], uncovered_count: integer }
+function M.refresh_status(opts)
   if not tour then
-    return { stale = nil, missing = {}, missing_count = 0, missing_also = {} }
+    return {
+      stale = nil,
+      missing = {},
+      missing_count = 0,
+      missing_also = {},
+      validation = nil,
+      uncovered = {},
+      uncovered_count = 0,
+    }
   end
-  local prev_stale, prev_missing, prev_count, prev_missing_also = stale_reason, missing, missing_count, missing_also
-  refresh_status_values(true)
+  local prev_stale, prev_missing, prev_count, prev_missing_also, prev_validation =
+    stale_reason, missing, missing_count, missing_also, validation
+  refresh_status_values(true, not (opts and opts.memoized_uncovered))
   if
     stale_reason ~= prev_stale
     or missing_count ~= prev_count
     or not same_missing(missing, prev_missing)
     or not annex.same_missing(missing_also, prev_missing_also)
+    or not same_validation(validation, prev_validation)
   then
     if debug_enabled() then
       debug_log(string.format("status changed: stale=%s missing=%d", tostring(stale_reason), missing_count))
@@ -776,12 +893,20 @@ function M.refresh_status()
     redraw()
     apply_title(vim.api.nvim_get_current_win() == win)
   end
-  return { stale = stale_reason, missing = missing, missing_count = missing_count, missing_also = missing_also }
+  return {
+    stale = stale_reason,
+    missing = missing,
+    missing_count = missing_count,
+    missing_also = missing_also,
+    validation = validation,
+    uncovered = validation and validation.uncovered or {},
+    uncovered_count = validation and validation.uncovered_count or 0,
+  }
 end
 
 ---@param t DebriefTour
 ---@param opts? { keep_index?: boolean }
----@return { stale: string|nil, missing: table<number, boolean>, missing_count: integer, missing_also: table<number, table<number, boolean>> }
+---@return { stale: string|nil, missing: table<number, boolean>, missing_count: integer, missing_also: table<number, table<number, boolean>>, validation: DebriefValidation|nil, uncovered: string[], uncovered_count: integer }
 function M.set_tour(t, opts)
   pending = false
   pending_label = nil
@@ -816,7 +941,15 @@ function M.set_tour(t, opts)
     )
   end
   redraw()
-  return { stale = stale_reason, missing = missing, missing_count = missing_count, missing_also = missing_also }
+  return {
+    stale = stale_reason,
+    missing = missing,
+    missing_count = missing_count,
+    missing_also = missing_also,
+    validation = validation,
+    uncovered = validation and validation.uncovered or {},
+    uncovered_count = validation and validation.uncovered_count or 0,
+  }
 end
 
 ---Buffer-local keys for the HUD. `]t`/`[t` walk from inside the HUD just as
@@ -1042,6 +1175,8 @@ function M.close()
   subindex = 0
   missing, missing_count, stale_reason, stale_key = {}, 0, nil, ""
   missing_also = {}
+  validation = nil
+  uncovered_cache = nil
   visited, last_ranges, last_also_rows = {}, {}, {}
 end
 

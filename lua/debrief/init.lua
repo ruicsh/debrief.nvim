@@ -77,6 +77,29 @@ function M.load(path)
   if status.missing_count > 0 then
     notify(string.format("Debrief has %d missing file(s) at %s", status.missing_count, target), vim.log.levels.WARN)
   end
+  -- Local validation is warn-only, like the stale/missing badges: a tour
+  -- with anchor misses, blank whys, duplicate locations, or uncovered
+  -- changed files still loads and walks.
+  local found_validation = status.validation
+  if found_validation then
+    -- Shared fragments with the HUD title; name the uncovered files here
+    -- where there is room (the uncovered fragment is first when present).
+    local parts = tour_mod.validation_fragments(found_validation)
+    if found_validation.uncovered_count > 0 then
+      local names = {}
+      for i, uncovered_path in ipairs(found_validation.uncovered) do
+        if i > 5 then
+          names[#names + 1] = string.format("... and %d more", found_validation.uncovered_count - 5)
+          break
+        end
+        names[#names + 1] = uncovered_path
+      end
+      parts[1] = parts[1] .. " file(s): " .. table.concat(names, ", ")
+    end
+    if #parts > 0 then
+      notify("Debrief validation: " .. table.concat(parts, "; ") .. " at " .. target, vim.log.levels.WARN)
+    end
+  end
   watch_mod.start(target, root)
   hud.goto_index(1)
   hud.open({ focus = false })
@@ -149,10 +172,11 @@ local function settle_delivery(path, completed, baseline)
     hud.resume()
     hud.open({ focus = true })
   else
-    -- Keep the watch just started on `path`: stopping here would strand a
-    -- fixable tour file unwatched until the next manual load.
+    -- Keep the written file and the watch just started on `path`:
+    -- stopping here would strand a fixable tour file unwatched until the
+    -- next manual load, and restoring over it would discard the fixable
+    -- text (the previous tour stays in its backup until a reload lands).
     debug_log("request completed: reload of " .. path .. " failed (" .. tostring(reload_err) .. "), keeping watch")
-    agent_mod.restore_tour_backup(path)
     watch_mod.invalidate_content()
     watch_mod.start(path, store_root(path))
     pending_prev_watch = nil
@@ -216,7 +240,7 @@ function M.request(base)
       return
     end
     settle_delivery(delivered_path, completed, baseline)
-  end, function()
+  end, function(_, reason)
     if gen ~= request_gen then
       if debug_enabled() then
         debug_log(string.format("request gen=%d: ignoring late failure (current gen=%d)", gen, request_gen))
@@ -224,7 +248,15 @@ function M.request(base)
       return
     end
     debug_log("request failed: delivery reported failure, clearing pending")
-    restore_prev_watch()
+    if reason == "tour_unloadable" then
+      -- The agent wrote a tour that does not load (kept in place by the
+      -- delivery gate): keep watching `path` so fixing the file loads
+      -- it, instead of restoring a previous watch that may not cover it.
+      pending_prev_watch = nil
+      watch_mod.start(path, store_root(path))
+    else
+      restore_prev_watch()
+    end
     hud.clear_pending()
   end, base)
 end

@@ -189,8 +189,9 @@ return function(H)
       agent_mod.setup({})
     end
 
-    -- deliver/request: a successful run is silent, reports completion (the
-    -- tour file exists by then), and still hands off to watch. The tour
+    -- deliver/request: a successful run is silent, reports completion (a
+    -- loadable tour file exists by then, verified with tour.read before
+    -- completion is reported), and still hands off to watch. The tour
     -- lives in fakebin, never the configured repo-root path, so a failed
     -- check cannot overwrite or delete a real tour.
     local request_tour = fakebin .. "/.debrief.json"
@@ -200,7 +201,7 @@ return function(H)
       "opencode",
       "#!/bin/sh\ncat > "
         .. fake_seen
-        .. "\nprintf 'tour\\n' > \""
+        .. '\nprintf \'%s\\n\' \'{"title":"T","steps":[{"file":"a.lua","line":1,"why":"x"}]}\' > "'
         .. request_path
         .. "\"\nprintf 'agent output\\n'\nexit 0"
     )
@@ -351,6 +352,29 @@ return function(H)
       "model expands to flag plus value"
     )
     agent_mod.setup({ agent = "opencode" })
+
+    -- deliver: exit 0 after writing a tour that does not load is not
+    -- completion: tour.read runs before completion is reported, and the
+    -- written file stays in place for the watcher (previous tour kept in
+    -- its backup) so fixing it loads in place.
+    local bad_tour = fakebin .. "/bad-tour.json"
+    vim.fn.writefile({ "previous" }, bad_tour)
+    fake_agent("opencode", "#!/bin/sh\nprintf 'not json\\n' > " .. bad_tour .. "\nexit 0")
+    local bad_delivered, bad_err, bad_reason
+    agent_mod.deliver("x", function(sent_ok, sent_err, _, reason)
+      bad_delivered, bad_err, bad_reason = sent_ok, sent_err, reason
+    end, fakebin, bad_tour)
+    eq(
+      vim.wait(3000, function()
+        return bad_delivered ~= nil
+      end, 50),
+      true,
+      "unloadable-tour delivery reports back"
+    )
+    eq(bad_delivered, false, "exit 0 with an unloadable tour is reported as failure")
+    contains(bad_err or "", "could not be loaded", "unloadable-tour failure says why")
+    eq(bad_reason, "tour_unloadable", "unloadable-tour failure carries the structured reason")
+    eq(vim.fn.readfile(bad_tour)[1], "not json", "unloadable tour delivery keeps the written file for fixing")
   end
   if vim.fn.has("win32") == 0 then
     fake_agent_tests()
@@ -417,6 +441,29 @@ return function(H)
     prompt_mod.setup({})
     eq(missing_sink_delivered, false, "completed sink without a tour is reported as failure")
     contains(missing_sink_err or "", "wrote no debrief", "missing sink tour failure names the missing output")
+  end
+
+  -- deliver: a completed sink whose written tour does not load is not
+  -- completion either: tour.read gates the completed report here too.
+  do
+    local bad_sink_tour = fakebin .. "/bad-sink-tour.json"
+    vim.fn.writefile({ "previous" }, bad_sink_tour)
+    agent_mod.setup({
+      sink = function(_, done)
+        vim.fn.writefile({ "not json" }, bad_sink_tour)
+        done(true, nil, true)
+      end,
+    })
+    local bad_sink_delivered, bad_sink_err, bad_sink_reason
+    agent_mod.deliver("x", function(sent_ok, sent_err, _, reason)
+      bad_sink_delivered, bad_sink_err, bad_sink_reason = sent_ok, sent_err, reason
+    end, fakebin, bad_sink_tour)
+    agent_mod.setup({})
+    prompt_mod.setup({})
+    eq(bad_sink_delivered, false, "completed sink with an unloadable tour is reported as failure")
+    contains(bad_sink_err or "", "could not be loaded", "unloadable sink tour failure says why")
+    eq(bad_sink_reason, "tour_unloadable", "unloadable sink failure carries the structured reason")
+    eq(vim.fn.readfile(bad_sink_tour)[1], "not json", "unloadable sink tour keeps the written file for fixing")
   end
 
   -- deliver: a tour that cannot be copied aside fails before the sink

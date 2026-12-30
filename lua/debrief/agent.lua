@@ -3,6 +3,7 @@ local M = {}
 local notify = require("debrief.notify").notify
 local debug_log = require("debrief.notify").debug
 local debug_enabled = require("debrief.notify").debug_enabled
+local tour_mod = require("debrief.tour")
 local uv = vim.uv or vim.loop
 
 ---@class DebriefAgentAdapter
@@ -296,7 +297,7 @@ local MAX_DEBUG_LINE_LENGTH = 200
 
 ---The in-flight direct agent, so cancel and timeout can kill it instead of
 ---merely ignoring its eventual exit.
----@type { name: string, job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean) }|nil
+---@type { name: string, job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean, reason?: string) }|nil
 local active_agent
 
 ---Configured agent timeout in seconds, falling back to the default when
@@ -530,6 +531,31 @@ local function restore_backup(tour_path, backup_path)
   end
 end
 
+---Whether the tour at `tour_path` actually loads (`tour.read`). Completion
+---is reported only for a tour that parses: an agent exiting 0 after writing
+---junk is a failed delivery, not a completed one. The written file stays
+---in place on failure (the previous tour remains in its backup) so the
+---caller can keep watching the path and a fix loads in place.
+---Junk-tolerant tours (blank why, unmatched anchors) still read fine —
+---local validation badges those, this gate only checks loadability. The
+---read root mirrors the watcher's: `cwd` only for the stored tour path,
+---otherwise nil (the tour's stored repo, else its own directory).
+---@param tour_path string
+---@param cwd string?
+---@return boolean loadable
+---@return string|nil err
+local function tour_loadable(tour_path, cwd)
+  local read_root
+  if cwd and vim.fn.fnamemodify(tour_path, ":p") == tour_mod.store_path(cwd) then
+    read_root = cwd
+  end
+  local parsed, err = tour_mod.read(tour_path, read_root)
+  if not parsed then
+    return false, err
+  end
+  return true
+end
+
 ---Run one headless agent session for `text` in `cwd` and report through
 ---`finish` when it exits: exit 0 is delivery (`completed`, the tour file is
 ---already written by then), anything else is a failure naming the code and
@@ -543,7 +569,7 @@ end
 ---@param text string
 ---@param cwd string
 ---@param tour_path string? tour file the agent must write; scopes its grants
----@param finish fun(ok?: boolean, err?: string, completed?: boolean)
+---@param finish fun(ok?: boolean, err?: string, completed?: boolean, reason?: string)
 local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
   if active_agent then
     M.cancel()
@@ -626,7 +652,7 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
   local seconds = timeout_seconds()
   ---@type string[]
   local stderr_lines = {}
-  ---@type { name: string, job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean) }
+  ---@type { name: string, job: number, timer: userdata|nil, finish: fun(ok?: boolean, err?: string, completed?: boolean, reason?: string) }
   local state = { name = name, job = 0, timer = nil, finish = finish }
   local log_output = agent_output_logger(name)
   -- Every refusal above has passed and the agent is about to run: move
@@ -646,15 +672,28 @@ local function spawn_agent(name, adapter, text, cwd, tour_path, finish)
   end
   local settled_finish = finish
   if tour_path then
-    settled_finish = function(ok, err, completed)
+    settled_finish = function(ok, err, completed, reason)
       if not ok then
         restore_backup(tour_path, backup_path)
       elseif vim.fn.filereadable(tour_path) ~= 1 then
         restore_backup(tour_path, backup_path)
         finish(false, "agent finished but wrote no debrief at " .. tour_path)
         return
+      elseif completed then
+        local loadable, load_err = tour_loadable(tour_path, cwd)
+        if not loadable then
+          -- Keep the written file (previous tour stays in its backup):
+          -- the caller watches this path, so fixing the file loads it.
+          finish(
+            false,
+            string.format("agent finished but the tour at %s could not be loaded: %s", tour_path, tostring(load_err)),
+            false,
+            "tour_unloadable"
+          )
+          return
+        end
       end
-      finish(ok, err, completed)
+      finish(ok, err, completed, reason)
     end
   end
   state.finish = settled_finish
@@ -796,12 +835,14 @@ end
 
 ---Deliver `text` to the agent: the custom sink when configured, else a
 ---direct headless agent session (see `adapters`), else the clipboard with
----instructions. `done(ok, err, completed)` fires once the handoff is
----judged; `completed` is true when the tour file exists already by then
----— a direct agent ran to completion, or a sink passed it as `done`'s
----third argument — mirroring revoir's send sink contract.
+---instructions. `done(ok, err, completed, reason)` fires once the handoff
+---is judged; `completed` is true when the tour file exists already by
+---then — a direct agent ran to completion, or a sink passed it as
+---`done`'s third argument — mirroring revoir's send sink contract.
+---`reason` is `"tour_unloadable"` when a completed delivery wrote a tour
+---that does not load, so callers can react without matching message text.
 ---@param text string
----@param done fun(ok?: boolean, err?: string, completed?: boolean)
+---@param done fun(ok?: boolean, err?: string, completed?: boolean, reason?: string)
 ---@param cwd? string directory the agent runs in (default: current)
 ---@param tour_path? string tour file to scope a direct agent's write grant
 ---  to; nil leaves grants at the adapter's unscoped defaults
@@ -810,13 +851,14 @@ function M.deliver(text, done, cwd, tour_path)
   ---@param ok? boolean
   ---@param err? any
   ---@param completed? boolean
-  local function finish(ok, err, completed)
+  ---@param reason? string
+  local function finish(ok, err, completed, reason)
     if finished then
       debug_log("deliver: ignoring a late duplicate finish")
       return
     end
     finished = true
-    done(ok ~= false, err and tostring(err) or nil, completed == true)
+    done(ok ~= false, err and tostring(err) or nil, completed == true, reason)
   end
 
   if opts.sink then
@@ -851,6 +893,18 @@ function M.deliver(text, done, cwd, tour_path)
           if content == nil or content == baseline then
             restore_backup(tour_path, backup_path)
             finish(false, "sink finished but wrote no debrief at " .. tour_path)
+            return
+          end
+          local loadable, load_err = tour_loadable(tour_path, cwd)
+          if not loadable then
+            -- Keep the written file (previous tour stays in its backup):
+            -- the caller watches this path, so fixing the file loads it.
+            finish(
+              false,
+              string.format("sink finished but the tour at %s could not be loaded: %s", tour_path, tostring(load_err)),
+              false,
+              "tour_unloadable"
+            )
             return
           end
         end

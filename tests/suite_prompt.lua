@@ -625,4 +625,67 @@ return function(H)
     )
     vim.fn.delete(rename_lock_repo, "rf")
   end
+
+  -- changed_paths: the uncapped union of the prompt's worktree-status and
+  -- vs-base sets, reduced to new paths, lockfiles excluded.
+  do
+    local function commit_all(repo, message)
+      run_git({ "git", "-C", repo, "add", "." })
+      run_git({
+        "git",
+        "-C",
+        repo,
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-q",
+        "-m",
+        message,
+      })
+    end
+
+    local changed_repo = vim.fn.tempname()
+    vim.fn.mkdir(changed_repo, "p")
+    run_git({ "git", "init", "-q", "-b", "main", changed_repo })
+    vim.fn.writefile({ "a" }, changed_repo .. "/a.lua")
+    vim.fn.writefile({ "b" }, changed_repo .. "/b.lua")
+    vim.fn.writefile({ "old" }, changed_repo .. "/old.lua")
+    vim.fn.writefile({ "lock" }, changed_repo .. "/yarn.lock")
+    commit_all(changed_repo, "initial")
+    vim.fn.writefile({ "a changed" }, changed_repo .. "/a.lua")
+    vim.fn.writefile({ "lock changed" }, changed_repo .. "/yarn.lock")
+    vim.fn.writefile({ "fresh" }, changed_repo .. "/c.lua")
+    vim.fn.delete(changed_repo .. "/b.lua")
+    run_git({ "git", "-C", changed_repo, "mv", "old.lua", "new.lua" })
+
+    local status_paths = table.concat(prompt_mod.changed_paths(changed_repo), ",")
+    eq(
+      status_paths,
+      "a.lua,b.lua,c.lua,new.lua",
+      "changed_paths lists worktree changes minus lockfiles, new rename path only"
+    )
+    eq(status_paths:find("yarn.lock", 1, true), nil, "changed_paths excludes lockfiles")
+    eq(status_paths:find("old.lua", 1, true), nil, "changed_paths names a rename by its new path only")
+
+    run_git({ "git", "-C", changed_repo, "checkout", "-qb", "feature" })
+    commit_all(changed_repo, "round")
+    vim.fn.writefile({ "a changed again" }, changed_repo .. "/a.lua")
+    local union_paths = table.concat(prompt_mod.changed_paths(changed_repo, "main"), ",")
+    eq(union_paths, "a.lua,b.lua,c.lua,new.lua", "changed_paths unions the committed base set with the worktree set")
+
+    -- An option-shaped base (untrusted tour JSON can carry one) is
+    -- ignored instead of reaching `git diff` as an option.
+    local pwned = changed_repo .. "/pwned.txt"
+    local guarded_paths = table.concat(prompt_mod.changed_paths(changed_repo, "--output=" .. pwned), ",")
+    eq(guarded_paths, "a.lua", "changed_paths ignores an option-shaped base")
+    eq(vim.fn.filereadable(pwned), 0, "option-shaped base writes no git output file")
+
+    -- An unstaged rename reads as a delete plus an untracked add.
+    eq(vim.fn.rename(changed_repo .. "/new.lua", changed_repo .. "/moved.lua"), 0, "unstaged rename fixture moves")
+    local unstaged_paths = table.concat(prompt_mod.changed_paths(changed_repo), ",")
+    eq(unstaged_paths, "a.lua,moved.lua,new.lua", "changed_paths lists both paths of an unstaged rename")
+    vim.fn.delete(changed_repo, "rf")
+  end
 end

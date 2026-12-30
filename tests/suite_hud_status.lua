@@ -342,6 +342,83 @@ return function(H, ctx)
     hud.hide()
   end
 
+  -- validation badges: changed files no step references badge as
+  -- uncovered beside stale/missing, alongside anchor-miss, blank-why,
+  -- and duplicate badges; the tour still loads and walks (warn only).
+  do
+    local valid_dir = vim.fn.tempname()
+    vim.fn.mkdir(valid_dir, "p")
+    H.run_git({ "git", "init", "-q", "-b", "main", valid_dir })
+    vim.fn.writefile({ "one", "two" }, valid_dir .. "/a.ts")
+    vim.fn.writefile({ "x", "y" }, valid_dir .. "/b.ts")
+    vim.fn.writefile({ "gone" }, valid_dir .. "/c.ts")
+    vim.fn.writefile({ "old" }, valid_dir .. "/old.ts")
+    H.run_git({ "git", "-C", valid_dir, "add", "." })
+    H.run_git({
+      "git",
+      "-C",
+      valid_dir,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    })
+    vim.fn.writefile({ "one", "two", "three" }, valid_dir .. "/a.ts")
+    vim.fn.writefile({ "x", "y", "z" }, valid_dir .. "/b.ts")
+    vim.fn.delete(valid_dir .. "/c.ts")
+    -- Unstaged rename: status shows the old path deleted plus the new
+    -- path untracked; the step's `old_file` must cover the old path.
+    eq(vim.fn.rename(valid_dir .. "/old.ts", valid_dir .. "/renamed.ts"), 0, "validation fixture unstaged rename moves")
+    vim.fn.writefile({ "uncovered" }, valid_dir .. "/d.ts")
+    vim.fn.writefile({ "lock" }, valid_dir .. "/yarn.lock")
+
+    local valid_tour = assert(tour_mod.parse({
+      title = "Valid",
+      steps = {
+        { file = "a.ts", line = 1, anchor = "one", why = "Main.", also = { { file = "b.ts", line = 1 } } },
+        { file = "a.ts", line = 1 },
+        { file = "b.ts", line = 2, anchor = "not in b", why = "Miss step." },
+        { file = "c.ts", line = 1, kind = "deleted", why = "Gone." },
+        { file = "renamed.ts", old_file = "old.ts", line = 1, kind = "renamed", why = "Moved." },
+      },
+    }, valid_dir, valid_dir .. "/valid.json"))
+    local valid_status = hud.set_tour(valid_tour)
+    local found_validation = assert(valid_status.validation)
+    eq(found_validation.anchor_hits, 1, "hud status counts anchor hits")
+    eq(found_validation.anchor_misses, 1, "hud status counts anchor misses")
+    eq(found_validation.blank_why, 1, "hud status counts blank-why steps")
+    eq(found_validation.duplicates, 1, "hud status counts duplicate resolved locations")
+    eq(found_validation.uncovered_count, 1, "hud status counts uncovered changed files only")
+    eq(found_validation.uncovered[1], "d.ts", "hud status names the uncovered changed file")
+    hud.open({ focus = false })
+    local function hud_title_now()
+      local title = ""
+      for _, win in ipairs(vim.api.nvim_list_wins()) do
+        if vim.api.nvim_win_get_config(win).relative ~= "" then
+          local chunk = assert(vim.api.nvim_win_get_config(win).title[1])
+          title = tostring(chunk[1])
+        end
+      end
+      return title
+    end
+    local valid_title = hud_title_now()
+    contains(valid_title, "1 uncovered", "HUD title badges uncovered changed files")
+    contains(valid_title, "1 anchor miss", "HUD title badges anchor misses")
+    contains(valid_title, "1 blank why", "HUD title badges blank-why steps")
+    contains(valid_title, "1 duplicate", "HUD title badges duplicate locations")
+    eq(hud.goto_index(1), true, "validation tour still walks")
+
+    vim.fn.writefile({ "also uncovered" }, valid_dir .. "/e.ts")
+    local refreshed = hud.refresh_status()
+    eq(assert(refreshed.validation).uncovered_count, 2, "refresh_status recomputes uncovered against the live repo")
+    contains(hud_title_now(), "2 uncovered", "HUD title updates uncovered after refresh")
+    vim.fn.delete(valid_dir, "rf")
+  end
+
   ar._command({ "close" })
   vim.fn.delete(stale_dir, "rf")
 end

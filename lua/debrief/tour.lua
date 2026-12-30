@@ -6,6 +6,7 @@ local locate = require("debrief.locate")
 ---@field file string annex path as written in the tour (relative to the tour root unless absolute)
 ---@field abs_path string absolute path the HUD jumps to
 ---@field anchor? string verbatim code snippet the line resolved from on load; nil when absent or junk
+---@field anchor_hit? boolean whether `anchor` matched on load (locate.resolve); nil when no anchor was attempted
 ---@field line number first line to visit, >= 1 (resolved from `anchor` when one matches, else the hinted line)
 ---@field end_line? number last line of the changed block; nil for a single line
 ---@field kind? string annex role as written ("deleted" for a removed file, "renamed" for a moved one), nil when absent
@@ -15,6 +16,7 @@ local locate = require("debrief.locate")
 ---@field file string path as written in the tour (relative to the tour root unless absolute)
 ---@field abs_path string absolute path the HUD jumps to
 ---@field anchor? string verbatim code snippet the line resolved from on load; nil when absent or junk
+---@field anchor_hit? boolean whether `anchor` matched on load (locate.resolve); nil when no anchor was attempted
 ---@field line number first line to visit, >= 1 (resolved from `anchor` when one matches, else the hinted line)
 ---@field end_line? number last line of the changed block; nil for a single line
 ---@field kind? string step role as written ("deleted" for a removed file, "renamed" for a moved one), nil when absent
@@ -34,6 +36,15 @@ local locate = require("debrief.locate")
 ---@field branch? string branch the tour was written on; nil when detached
 ---@field head? string short HEAD the tour was written against
 ---@field base? string ref the round was diffed against, when the request named one
+---@field validation? DebriefValidation local load-time checks set by parse; warn-only, never rejects a tour
+
+---@class DebriefValidation
+---@field anchor_hits integer locations whose anchor matched on load
+---@field anchor_misses integer locations whose anchor was present but matched nothing
+---@field blank_why integer steps whose why is blank
+---@field duplicates integer locations repeating an earlier resolved (file, line)
+---@field uncovered string[] changed non-lockfile paths no step or also entry references, sorted
+---@field uncovered_count integer #uncovered
 
 ---@type string|nil nil keeps the per-(repository, branch) store path (see store_path)
 local configured_path
@@ -428,6 +439,127 @@ function M.missing_steps(t)
   return missing, count, missing_also
 end
 
+---@param path string
+---@param root string
+---@return string|nil relative repository-relative form of `path`, or the normalized absolute path when it sits outside `root`
+local function relative_to(path, root)
+  if type(path) ~= "string" or path == "" then
+    return nil
+  end
+  local expanded = normalize(expand_home(path))
+  if not is_abs(expanded) then
+    return expanded
+  end
+  local norm_root = normalize(root)
+  local prefix = norm_root == "/" and "/" or norm_root .. "/"
+  if expanded:sub(1, #prefix) == prefix then
+    return expanded:sub(#prefix + 1)
+  end
+  return expanded
+end
+
+---Repository-relative paths `t` references, as a set: every step/`also`
+---file (deleted entries name their removed file, a rename names both
+---`old_file` and the new `file`), plus the tour file itself. Pure path
+---work against `root` — the HUD layer subtracts this set from the
+---changed-paths set (`debrief.prompt.changed_paths`), keeping this
+---module free of both git and the prompt module that depends on it.
+---@param t DebriefTour
+---@param root string
+---@return table<string, boolean> covered
+function M.covered_paths(t, root)
+  ---@type table<string, boolean>
+  local covered = {}
+  local function cover(path)
+    local relative = relative_to(path, root)
+    if relative then
+      covered[relative] = true
+    end
+  end
+  local function cover_location(loc)
+    cover(loc.abs_path)
+    cover(loc.file)
+    cover(loc.old_file)
+  end
+  for _, step in ipairs(t.steps or {}) do
+    cover_location(step)
+    for _, entry in ipairs(step.also or {}) do
+      cover_location(entry)
+    end
+  end
+  cover(t.path)
+  return covered
+end
+
+---Local validation counts for a resolved tour `t`. Warn-only: a tour that
+---loads junk-tolerantly (blank `why`, unmatched anchors) loads here too —
+---these counts only badge and warn, never reject. Pure (no git, no IO):
+---anchor tallies read the per-location `anchor_hit` locate.resolve
+---recorded; the duplicate tally counts each location whose resolved
+---(file, line) repeats an earlier location's, main steps and `also`
+---entries alike, in tour order. `uncovered` starts empty here; the HUD
+---layer fills it from the repository's changed-paths set.
+---@param t DebriefTour
+---@return DebriefValidation
+function M.validation(t)
+  local anchor_hits, anchor_misses, blank_why, duplicates = 0, 0, 0, 0
+  ---@type table<string, boolean>
+  local seen = {}
+  local function tally(loc)
+    if loc.anchor_hit == true then
+      anchor_hits = anchor_hits + 1
+    elseif loc.anchor_hit == false then
+      anchor_misses = anchor_misses + 1
+    end
+    local key = (loc.abs_path or loc.file or "") .. "\31" .. tostring(loc.line)
+    if seen[key] then
+      duplicates = duplicates + 1
+    else
+      seen[key] = true
+    end
+  end
+  for _, step in ipairs(t.steps or {}) do
+    if type(step.why) ~= "string" or step.why:match("%S") == nil then
+      blank_why = blank_why + 1
+    end
+    tally(step)
+    for _, entry in ipairs(step.also or {}) do
+      tally(entry)
+    end
+  end
+  return {
+    anchor_hits = anchor_hits,
+    anchor_misses = anchor_misses,
+    blank_why = blank_why,
+    duplicates = duplicates,
+    uncovered = {},
+    uncovered_count = 0,
+  }
+end
+
+---Badge fragments for a validation table, in fixed order (uncovered,
+---anchor misses, blank why, duplicates), shared by the HUD title and the
+---load warning so counts and pluralization never diverge. Empty when
+---every count is zero. The uncovered fragment is first when present.
+---@param v DebriefValidation
+---@return string[]
+function M.validation_fragments(v)
+  local fragments = {}
+  if v.uncovered_count > 0 then
+    fragments[#fragments + 1] = string.format("%d uncovered", v.uncovered_count)
+  end
+  if v.anchor_misses > 0 then
+    fragments[#fragments + 1] = string.format("%d anchor miss%s", v.anchor_misses, v.anchor_misses == 1 and "" or "es")
+  end
+  if v.blank_why > 0 then
+    fragments[#fragments + 1] = string.format("%d blank why", v.blank_why)
+  end
+  if v.duplicates > 0 then
+    fragments[#fragments + 1] = string.format("%d duplicate%s", v.duplicates, v.duplicates == 1 and "" or "s")
+  end
+  return fragments
+end
+
 ---Per-(repository, branch) tour file under the data dir, mirroring
 ---revoir.nvim's store: `<hash>-<branch>.json`, so tours written on different
 ---branches never overwrite or squash into each other the way a single
@@ -708,7 +840,8 @@ function M.parse(data, root, path)
   if type(summary) ~= "string" or summary == "" then
     summary = nil
   end
-  return {
+  ---@type DebriefTour
+  local parsed = {
     title = title,
     summary = summary,
     steps = steps,
@@ -720,6 +853,11 @@ function M.parse(data, root, path)
     head = head,
     base = base,
   }
+  -- Local validation counts (anchor hits/misses, blank why, duplicate
+  -- resolved locations, uncovered changed files) ride along for the HUD
+  -- badges; they warn only and never reject a tour parse accepted.
+  parsed.validation = M.validation(parsed)
+  return parsed
 end
 
 ---Escape stray backslashes inside JSON strings (an invalid escape such as

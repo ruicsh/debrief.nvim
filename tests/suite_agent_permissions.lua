@@ -22,8 +22,12 @@ return function(H, fakebin, fake_agent)
   }
   local function permission_fake_agent(name, body)
     if permission_names[name] then
-      body =
-        body:gsub("exit 0", 'printf \'%%s\\n\' \'{"title":"ok","steps":[]}\' > "' .. fakebin .. '/tour.json"\nexit 0')
+      body = body:gsub(
+        "exit 0",
+        'printf \'%%s\\n\' \'{"title":"ok","steps":[{"file":"a.lua","line":1,"why":"ok"}]}\' > "'
+          .. fakebin
+          .. '/tour.json"\nexit 0'
+      )
     end
     fake_agent(name, body)
   end

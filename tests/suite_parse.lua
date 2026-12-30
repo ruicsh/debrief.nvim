@@ -147,9 +147,15 @@ return function(H)
     local unmatched = anchor_tour({ file = "main.lua", line = 5, end_line = 6, anchor = "not in file", why = "Miss." })
     eq(assert(unmatched.steps[1]).line, 5, "unmatched anchor falls back to the hinted line")
     eq(assert(unmatched.steps[1]).end_line, 6, "unmatched anchor falls back to the hinted end_line")
+    eq(drifted_step.anchor_hit, true, "locate.resolve records an anchor hit per location")
+    eq(assert(unmatched.steps[1]).anchor_hit, false, "locate.resolve records an anchor miss per location")
     local junk = anchor_tour({ file = "main.lua", line = 3, anchor = 42, why = "Junk anchor." })
     eq(assert(junk.steps[1]).anchor, nil, "non-string anchor drops instead of failing the load")
     eq(assert(junk.steps[1]).line, 3, "junk anchor keeps the hinted line")
+    eq(assert(junk.steps[1]).anchor_hit, nil, "no anchor records no hit or miss")
+    local unreadable = anchor_tour({ file = "gone.lua", line = 3, anchor = "theta", why = "Gone file." })
+    eq(assert(unreadable.steps[1]).anchor_hit, nil, "unreadable file records no anchor hit or miss")
+    eq(assert(unreadable.validation).anchor_misses, 0, "unreadable file does not count as an anchor miss")
     local blank = anchor_tour({ file = "main.lua", line = 3, anchor = "  \n ", why = "Blank anchor." })
     eq(assert(blank.steps[1]).anchor, nil, "blank anchor drops instead of failing the load")
     local aliased = anchor_tour({ file = "main.lua", line = 1, snippet = "delta", why = "Alias." })
@@ -184,6 +190,23 @@ return function(H)
     })
     eq(assert(renamed_anchor.steps[1]).line, 13, "renamed step resolves its anchor in the new file")
     contains(table.concat(render_mod.lines(drifted, 40), "\n"), "main.lua:10", "hud shows the resolved line")
+    -- validation: anchor hits/misses, blank why, and a duplicate resolved
+    -- (file, line) are counted locally at parse; the tour still loads.
+    local counted_tour = assert(tour_mod.parse({
+      steps = {
+        { file = "main.lua", line = 1, anchor = "theta", why = "Hit." },
+        { file = "main.lua", line = 5, anchor = "not in file" },
+        { file = "main.lua", line = 10, why = "Same resolved line as the hit." },
+      },
+    }, anchor_dir, anchor_dir .. "/t.json"))
+    eq(assert(counted_tour.steps[1]).anchor_hit, true, "validation fixture first anchor hits")
+    local counted_validation = assert(counted_tour.validation)
+    eq(counted_validation.anchor_hits, 1, "validation counts anchor hits")
+    eq(counted_validation.anchor_misses, 1, "validation counts anchor misses")
+    eq(counted_validation.blank_why, 1, "validation counts blank-why steps")
+    eq(counted_validation.duplicates, 1, "validation counts duplicate resolved locations")
+    eq(counted_validation.uncovered_count, 0, "validation finds nothing uncovered outside a repository")
+    eq(#counted_validation.uncovered, 0, "validation uncovered list is empty outside a repository")
     vim.fn.delete(anchor_dir, "rf")
   end
 

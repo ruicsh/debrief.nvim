@@ -304,7 +304,10 @@ clamp to the last line.
 
 A malformed debrief fails the load, naming the step/path.
 Stale branch/head or missing files warn and badge in the HUD,
-refreshed on `BufEnter`/`FocusGained`. While watching, an
+refreshed on `BufEnter`/`FocusGained`. Local validation counts
+(uncovered changed non-lockfile files, anchor misses, blank
+`why`, duplicate resolved locations) also warn and badge, but
+never reject a load. While watching, an
 invalid rewrite warns and keeps the old debrief; a valid one
 reloads in place at the current step.
 
