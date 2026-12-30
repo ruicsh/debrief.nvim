@@ -227,6 +227,7 @@ A debrief is `{ title, summary?, steps, path, root, timestamp, repo, branch?, he
 
 ```bash
 just test   # headless specs
+just golden # golden rounds scored (steps, anchor hit rate, uncovered files, blank why)
 just check  # format (stylua), lint (luacheck), tests
 ```
 

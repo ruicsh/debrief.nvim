@@ -14,6 +14,15 @@ test:
     trap 'rm -rf "$tmp"' EXIT
     XDG_DATA_HOME="$tmp/data" nvim --headless -u NONE --noplugin -l "tests/test_debrief.lua"
 
+# Measure golden rounds (small, refactor, rename/delete, diff over 300
+# lines): prints steps, anchor hit rate, uncovered files, blank why per round
+golden:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    XDG_DATA_HOME="$tmp/data" nvim --headless -u NONE --noplugin -l "tests/golden.lua"
+
 # Lint Lua code with luacheck
 lint:
     luacheck lua/ plugin/ tests/
