@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.13.0](https://github.com/ruicsh/debrief.nvim/compare/v1.12.1...v1.13.0) (2026-12-30)
+
+
+### Features
+
+* **debrief:** drop agent duties agents perform badly ([e2bf1b1](https://github.com/ruicsh/debrief.nvim/commit/e2bf1b1f68c3fa92e0fb425a8e10d9dd07943e16))
+* **debrief:** share numbered-diff budget, bake untracked files ([bfe771b](https://github.com/ruicsh/debrief.nvim/commit/bfe771b799285ac9824d3a31dfaaf8a1611e593c))
+* **debrief:** validate tours locally and badge health in HUD ([ff36b2a](https://github.com/ruicsh/debrief.nvim/commit/ff36b2a737166aa711f9883374a915de9eada480))
+
 ## [1.12.1](https://github.com/ruicsh/debrief.nvim/compare/v1.12.0...v1.12.1) (2026-12-29)
 
 
